@@ -1,0 +1,1 @@
+./NeuroSIM/main ./NeuroSIM/NetWork_resnet18.csv 8 8 128 128 

@@ -113,7 +113,9 @@ def quantize_model(args, criterion, data_loader, data_loader_test):
     # Try to load user trained model
     if args.dataset != 'imagenet':
         print(f"\nLoading pretrained model {saved_model}...")
-        state_dict = torch.load(saved_model)
+        ckpt = torch.load(saved_model, map_location='cpu')
+        # support checkpoint saved by train.py: {"state_dict", "epoch", "best_acc", "model"}
+        state_dict = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
 
         # if model was saved after training with nn.DataParallel, remove 'module' from layer names
         for key in list(state_dict.keys()):

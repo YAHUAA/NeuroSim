@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg
+*.egg-info/
+.eggs/
+dist/
+build/
+*.manifest
+*.spec
+.installed.cfg
+*.egg-info
+*.egg
+
+
+
+# Datasets (large, re-downloadable)
+datasets/cifar10/
+datasets/cifar100/
+datasets/imagenet/
+*.tar
+*.tar.gz
+
+
+# pytorch-quantization build
+pytorch-quantization/build/
+pytorch-quantization/*.egg-info/
+pytorch-quantization/pytorch_quantization/version.py
+
+# C++ / NeuroSIM
+NeuroSIM/*.o
+NeuroSIM/*.obj
+NeuroSIM/*.exe
+NeuroSIM/main
+*.out
+*.a
+*.so
