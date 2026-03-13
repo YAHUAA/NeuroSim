@@ -43,7 +43,10 @@ def add_pool(model_name):
         lines = f.readlines()
 
     # most recent layer is followed by a pooling layer
-    lines[-1] = lines[-1].replace(',0,', ',1,')
+    cols = lines[-1].strip().split(',')
+    if len(cols) >= 7:
+        cols[6] = '1'
+        lines[-1] = ','.join(cols) + '\n'
     
     with open(filename, 'w') as f:
         f.writelines(lines)

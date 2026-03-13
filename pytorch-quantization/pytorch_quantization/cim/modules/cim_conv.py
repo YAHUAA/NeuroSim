@@ -173,9 +173,10 @@ class CIMConv2d(_CIMConvNd):
         if self._cim_args.write_network:
             # write conv dimensions to the Network.csv file
             filename = './NeuroSIM/NetWork_'+str(self._cim_args.model)+'.csv'
+            threshold = getattr(self._cim_args, "bit_slice_threshold", -1)
             with open(filename, 'a') as f:
                 # height, width, channels, k_height, k_width, out_channels, pool after?, stride
-                f.write(f'{input.shape[2]},{input.shape[3]},{input.shape[1]},{self.kernel_size[0]},{self.kernel_size[1]},{self.out_channels},0,{self.stride[0]}\n')
+                f.write(f'{input.shape[2]},{input.shape[3]},{input.shape[1]},{self.kernel_size[0]},{self.kernel_size[1]},{self.out_channels},0,{self.stride[0]},{int(threshold)}\n')
             self._cim_args.write_network = False
             
         if self._cim_args.quant_mode == 'iw' or self._input_quantizer._disabled or self._weight_quantizer._disabled:
@@ -266,4 +267,3 @@ class CIMConv2d(_CIMConvNd):
 # Define alias with Quant prefix
 _ConvNd = _CIMConvNd
 Conv2d = CIMConv2d
-

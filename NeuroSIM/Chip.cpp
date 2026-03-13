@@ -73,7 +73,105 @@ AdderTree *Gaccumulation;
 Sigmoid *Gsigmoid;
 BitShifter *GreLu;
 MaxPooling *maxPool;
- 
+
+static bool IsPlaneAnalog(int layer, int planeIndex) {
+	int synapseBit = param->synapseBit;
+	if (synapseBit <= 0) {
+		return false;
+	}
+	int threshold = -1;
+	if (layer >= 0 && layer < (int)param->bitSliceThresholdPerLayer.size()) {
+		threshold = param->bitSliceThresholdPerLayer[layer];
+	}
+	if (threshold < 0) {
+		return (param->defaultMemcellType != 1);
+	}
+	return planeIndex <= threshold;
+}
+
+static int GetPlaneCountForLayer(int layer) {
+	if (!param->bitPlaneMappingMode) {
+		return 1;
+	}
+	int synapseBit = param->synapseBit;
+	if (synapseBit <= 0) {
+		return 0;
+	}
+	int threshold = -1;
+	if (layer >= 0 && layer < (int)param->bitSliceThresholdPerLayer.size()) {
+		threshold = param->bitSliceThresholdPerLayer[layer];
+	}
+	if (threshold < 0) {
+		bool defaultAnalog = (param->defaultMemcellType != 1);
+		if (param->activePlaneType == 1) {
+			return defaultAnalog ? synapseBit : 0;
+		} else if (param->activePlaneType == 2) {
+			return defaultAnalog ? 0 : synapseBit;
+		}
+		return synapseBit;
+	}
+	int analogPlanes = threshold + 1;
+	if (analogPlanes < 0) {
+		analogPlanes = 0;
+	}
+	if (analogPlanes > synapseBit) {
+		analogPlanes = synapseBit;
+	}
+	int digitalPlanes = synapseBit - analogPlanes;
+	if (param->activePlaneType == 1) {
+		return analogPlanes;
+	} else if (param->activePlaneType == 2) {
+		return digitalPlanes;
+	}
+	return synapseBit;
+}
+
+static double GetEffectiveOutCols(const vector<vector<double> > &netStructure, int layer) {
+	if (layer < 0 || layer >= (int)netStructure.size()) {
+		return 0;
+	}
+	double outCols = netStructure[layer][5];
+	if (!param->bitPlaneMappingMode) {
+		return outCols;
+	}
+	int planeCount = GetPlaneCountForLayer(layer);
+	return outCols * planeCount;
+}
+
+static void EstimatePlaneShiftAdd(const InputParameter& inputParameter, const Technology& tech, const MemCell& cell,
+		int weightMatrixRow, int weightMatrixCol, int numInVector, double *latency, double *energy) {
+	*latency = 0;
+	*energy = 0;
+	if (weightMatrixRow <= 0 || weightMatrixCol <= 0 || numInVector <= 0) {
+		return;
+	}
+	int planeSumBit = param->numBitInput + (int)ceil(log2((double)weightMatrixRow + 1.0));
+	if (planeSumBit < 1) {
+		planeSumBit = 1;
+	}
+	int numRead = numInVector;
+	if (param->numBitInput > 0) {
+		numRead = (int)ceil((double)numInVector/(double)param->numBitInput);
+	}
+	int numUnit = weightMatrixCol;
+	if (numUnit < 1) {
+		numUnit = 1;
+	}
+
+	BitShifter shifter(inputParameter, tech, cell);
+	shifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+	shifter.CalculateLatency(numRead);
+	shifter.CalculatePower(numRead);
+
+	AdderTree adderTree(inputParameter, tech, cell);
+	adderTree.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+	adderTree.CalculateLatency(numRead, numUnit, 0);
+	adderTree.CalculatePower(numRead, numUnit);
+
+	*latency = MAX(shifter.readLatency, adderTree.readLatency);
+	*energy = shifter.readDynamicEnergy + adderTree.readDynamicEnergy;
+}
+
 
 vector<int> ChipDesignInitialize(InputParameter& inputParameter, Technology& tech, MemCell& cell, bool pip, const vector<vector<double> > &netStructure,
 					double *maxPESizeNM, double *maxTileSizeCM, double *numPENM){
@@ -105,9 +203,11 @@ vector<int> ChipDesignInitialize(InputParameter& inputParameter, Technology& tec
 		int most = 0;
 		int numPE = 0;
 		for (int i=0; i<numLayer; i++) {
+			if (GetEffectiveOutCols(netStructure, i) <= 0) { continue; }
 			int temp = netStructure[i][3]*netStructure[i][4];
 			int count = 1;
 			for (int j=0; j<numLayer; j++) {
+				if (GetEffectiveOutCols(netStructure, j) <= 0) { continue; }
 				if (temp == netStructure[j][3]*netStructure[j][4] && temp!=1) {
 					count ++;
 				}
@@ -121,17 +221,22 @@ vector<int> ChipDesignInitialize(InputParameter& inputParameter, Technology& tec
 
 		// mark the layers that use novel mapping
 		for (int i=0; i<numLayer; i++) {
+			double effectiveOut = GetEffectiveOutCols(netStructure, i);
+			if (effectiveOut <= 0) {
+				markNM.push_back(0);
+				continue;
+			}
 
 			if ((netStructure[i][3]*netStructure[i][4]== (*numPENM))
 				// large Cov layers use novel mapping
 				&&(netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse >= param->numRowSubArray)) {
 				markNM.push_back(1);
-				minCube = pow(2, ceil((double) log2((double) netStructure[i][5]*(double) numColPerSynapse) ) );
+				minCube = pow(2, ceil((double) log2((double) effectiveOut*(double) numColPerSynapse) ) );
 				*maxPESizeNM = max(minCube, (*maxPESizeNM));
 			} else {
 				// small Cov layers and FC layers use conventional mapping
 				markNM.push_back(0);
-				minCube = pow(2, ceil((double) log2((double) netStructure[i][5]*(double) numColPerSynapse) ) );
+				minCube = pow(2, ceil((double) log2((double) effectiveOut*(double) numColPerSynapse) ) );
 				*maxTileSizeCM = max(minCube, (*maxTileSizeCM));
 			}
 		}
@@ -141,8 +246,13 @@ vector<int> ChipDesignInitialize(InputParameter& inputParameter, Technology& tec
 	} else {
 		// all layers use conventional mapping
 		for (int i=0; i<numLayer; i++) {
+			double effectiveOut = GetEffectiveOutCols(netStructure, i);
+			if (effectiveOut <= 0) {
+				markNM.push_back(0);
+				continue;
+			}
 			markNM.push_back(0);
-			minCube = pow(2, ceil((double) log2((double) netStructure[i][5]*(double) numColPerSynapse) ) );
+			minCube = pow(2, ceil((double) log2((double) effectiveOut*(double) numColPerSynapse) ) );
 			*maxTileSizeCM = max(minCube, (*maxTileSizeCM));
 		}
 	}
@@ -376,6 +486,9 @@ void ChipInitialize(InputParameter& inputParameter, Technology& tech, MemCell& c
 	// find max # tiles needed to be added at the same time
 	double maxTileAdded = 0;
 	for (int i=0; i<netStructure.size(); i++) {
+		if (GetEffectiveOutCols(netStructure, i) <= 0) {
+			continue;
+		}
 		double input = netStructure[i][0]*netStructure[i][1]*netStructure[i][2];  // IFM_Row * IFM_Column * IFM_depth
 		if (! param->pipeline) {
 			if (input > maxLayerInput) {
@@ -683,31 +796,19 @@ vector<double> ChipCalculateArea(InputParameter& inputParameter, Technology& tec
 	return areaResults;
 }
 
-// Anni update: add double *leakageSRAMInUse
-double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech, MemCell& cell, int layerNumber, const string &newweightfile, const string &oldweightfile, const string &inputfile, bool followedByMaxPool, 
-							const vector<vector<double> > &netStructure, const vector<int> &markNM, const vector<vector<double> > &numTileEachLayer, const vector<vector<double> > &utilizationEachLayer, 
-							const vector<vector<double> > &speedUpEachLayer, const vector<vector<double> > &tileLocaEachLayer, double numPENM, double desiredPESizeNM, double desiredTileSizeCM, 
+static void ChipCalculatePerformanceWithMemory(InputParameter& inputParameter, Technology& tech, MemCell& cell, int layerNumber, bool followedByMaxPool,
+							const vector<vector<double> > &netStructure, const vector<int> &markNM, const vector<vector<double> > &numTileEachLayer, const vector<vector<double> > &utilizationEachLayer,
+							const vector<vector<double> > &speedUpEachLayer, const vector<vector<double> > &tileLocaEachLayer, double numPENM, double desiredPESizeNM, double desiredTileSizeCM,
 							double desiredPESizeCM, double CMTileheight, double CMTilewidth, double NMTileheight, double NMTilewidth,
-							double *readLatency, double *readDynamicEnergy, double *leakage, double *leakageSRAMInUse, double *bufferLatency, double *bufferDynamicEnergy, double *icLatency, double *icDynamicEnergy, 
-							double *coreLatencyADC, double *coreLatencyAccum, double *coreLatencyOther, double *coreEnergyADC, double *coreEnergyAccum, double *coreEnergyOther, bool CalculateclkFreq, double *clkPeriod) {
-	
-	
+							const vector<vector<double> > &inputVector, const vector<vector<double> > &newMemory, int weightMatrixRow, int weightMatrixCol,
+							double *readLatency, double *readDynamicEnergy, double *leakage, double *leakageSRAMInUse, double *bufferLatency, double *bufferDynamicEnergy, double *icLatency, double *icDynamicEnergy,
+							double *coreLatencyADC, double *coreLatencyAccum, double *coreLatencyOther, double *coreEnergyADC, double *coreEnergyAccum, double *coreEnergyOther,
+							bool includePostOps, bool CalculateclkFreq, double *clkPeriod) {
+
 	int numRowPerSynapse, numColPerSynapse;
 	numRowPerSynapse = param->numRowPerSynapse;
 	numColPerSynapse = param->numColPerSynapse;
-	
-	// only get performance of single layer
-	int l = layerNumber;
-	// get weight matrix file Size
-	int weightMatrixRow = netStructure[l][2]*netStructure[l][3]*netStructure[l][4]*numRowPerSynapse;
-	int weightMatrixCol = netStructure[l][5]*numColPerSynapse;
-	
-	// load in whole file 
-	vector<vector<double> > inputVector;
-	inputVector = LoadInInputData(inputfile); 
-	vector<vector<double> > newMemory;
-	newMemory = LoadInWeightData(newweightfile, numRowPerSynapse, numColPerSynapse, param->maxConductance, param->minConductance);
-	
+
 	*readLatency = 0;
 	*readDynamicEnergy = 0;
 	*leakage = 0;
@@ -717,34 +818,35 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 	*bufferDynamicEnergy = 0;
 	*icLatency = 0;
 	*icDynamicEnergy = 0;
-	
+
 	*coreEnergyADC = 0;
 	*coreEnergyAccum = 0;
 	*coreEnergyOther = 0;
 	*coreLatencyADC = 0;
 	*coreLatencyAccum = 0;
 	*coreLatencyOther = 0;
-	
+
 	double tileLeakage = 0;
 	// Anni update
 	double tileLeakageSRAMInUse = 0;
 
 	// Anni update: update Clock frequency
-	if(!CalculateclkFreq) {	
-		globalBuffer->clkFreq = param->clkFreq; 
-		GhTree->clkFreq = param->clkFreq; 
-		GBus->clkFreq = param->clkFreq; 						  
-		Gaccumulation->clkFreq = param->clkFreq; 
-		Gsigmoid->clkFreq = param->clkFreq; 
-		GreLu->clkFreq = param->clkFreq; 
-		maxPool->clkFreq = param->clkFreq; 
+	if(!CalculateclkFreq) {
+		globalBuffer->clkFreq = param->clkFreq;
+		GhTree->clkFreq = param->clkFreq;
+		GBus->clkFreq = param->clkFreq;
+		Gaccumulation->clkFreq = param->clkFreq;
+		Gsigmoid->clkFreq = param->clkFreq;
+		GreLu->clkFreq = param->clkFreq;
+		maxPool->clkFreq = param->clkFreq;
 	}
 
+	int l = layerNumber;
 	int numInVector = (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-	
+
 	// 230920 update
 	int totalNumTile = 0;
-	int totalInput=0; 
+	int totalInput=0;
 
 	for (int i=0; i<netStructure.size(); i++) {
 		totalNumTile += numTileEachLayer[0][i] * numTileEachLayer[1][i];
@@ -753,18 +855,17 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 		}
 		else {
 			totalInput += netStructure[l][2]*netStructure[l][4] * (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-		}	
-	
+		}
+
 	}
 	// Anni update:
 	double totalnumTileRow = ceil((double)sqrt(totalNumTile));
-	double totalnumTileCol = ceil((double)(totalNumTile)/(double)(totalnumTileRow));																			 
-	
+	double totalnumTileCol = ceil((double)(totalNumTile)/(double)(totalnumTileRow));
+
 	if (markNM[l] == 0) {   // conventional mapping
 		for (int i=0; i<ceil((double) netStructure[l][2]*(double) netStructure[l][3]*(double) netStructure[l][4]*(double) numRowPerSynapse/desiredTileSizeCM); i++) {       // # of tiles in row
-			for (int j=0; j<ceil((double) netStructure[l][5]*(double) numColPerSynapse/(double) desiredTileSizeCM); j++) {   // # of tiles in Column
-				
-				
+			for (int j=0; j<ceil((double) weightMatrixCol/(double) desiredTileSizeCM); j++) {   // # of tiles in Column
+
 				double tileReadLatency = 0;
 				double tileReadDynamicEnergy = 0;
 				double tilebufferLatency = 0;
@@ -780,18 +881,18 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 
 				int numRowMatrix = min(desiredTileSizeCM, weightMatrixRow-i*desiredTileSizeCM);
 				int numColMatrix = min(desiredTileSizeCM, weightMatrixCol-j*desiredTileSizeCM);
-				
+
 				// assign weight and input to specific tile
 				vector<vector<double> > tileMemory;
 				tileMemory = CopyArray(newMemory, i*desiredTileSizeCM, j*desiredTileSizeCM, numRowMatrix, numColMatrix);
-				
+
 				vector<vector<double> > tileInput;
 				tileInput = CopyInput(inputVector, i*desiredTileSizeCM, numInVector*param->numBitInput, numRowMatrix);
 
 				// Anni update: add &tileLeakageSRAMInUse
 				TileCalculatePerformance(tileMemory, tileMemory, tileInput, markNM[l], ceil((double)desiredTileSizeCM/(double)desiredPESizeCM), desiredPESizeCM, speedUpEachLayer[0][l], speedUpEachLayer[1][l],
 									numRowMatrix, numColMatrix, numInVector*param->numBitInput, cell, &tileReadLatency, &tileReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse,
-									&tilebufferLatency, &tilebufferDynamicEnergy, &tileicLatency, &tileicDynamicEnergy, 
+									&tilebufferLatency, &tilebufferDynamicEnergy, &tileicLatency, &tileicDynamicEnergy,
 									&tileLatencyADC, &tileLatencyAccum, &tileLatencyOther, &tileEnergyADC, &tileEnergyAccum, &tileEnergyOther, CalculateclkFreq, clkPeriod);
 
 				*readLatency = MAX(tileReadLatency, (*readLatency));
@@ -800,22 +901,22 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 				*bufferDynamicEnergy += tilebufferDynamicEnergy;
 				*icLatency = MAX(tileicLatency, (*icLatency));
 				*icDynamicEnergy += tileicDynamicEnergy;
-				
+
 				*coreLatencyADC = MAX(tileLatencyADC, (*coreLatencyADC));
 				*coreLatencyAccum = MAX(tileLatencyAccum, (*coreLatencyAccum));
 				*coreLatencyOther = MAX(tileLatencyOther, (*coreLatencyOther));
-				
+
 				*coreEnergyADC += tileEnergyADC;
 				*coreEnergyAccum += tileEnergyAccum;
 				*coreEnergyOther += tileEnergyOther;
 			}
 		}
 		if(!CalculateclkFreq){
-			if (param->chipActivation) {
+			if (includePostOps && param->chipActivation) {
 				if (param->reLu) {
 					GreLu->CalculateLatency(ceil(numInVector*netStructure[l][5]/(double) GreLu->numUnit));
 					GreLu->CalculatePower(ceil(numInVector*netStructure[l][5]/(double) GreLu->numUnit));
-					
+
 					// 230920 update
 					if (!param->sync_data_transfer) {
 					*readLatency += GreLu->readLatency;
@@ -828,7 +929,7 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 				} else {
 					Gsigmoid->CalculateLatency(ceil(numInVector*netStructure[l][5]/Gsigmoid->numEntry));
 					Gsigmoid->CalculatePower(ceil(numInVector*netStructure[l][5]/Gsigmoid->numEntry));
-					
+
 					// 230920 update
 					if (!param->sync_data_transfer) {
 					*readLatency += Gsigmoid->readLatency;
@@ -836,104 +937,31 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 					}
 
 					*readDynamicEnergy += Gsigmoid->readDynamicEnergy;
-					
+
 					*coreEnergyOther += Gsigmoid->readDynamicEnergy;
 				}
 			}
-			
-			if (numTileEachLayer[0][l] > 1) { 
-				// 230920 update  
+
+			if (numTileEachLayer[0][l] > 1) {
+				// 230920 update
 				Gaccumulation->CalculateLatency(ceil(weightMatrixCol/numColPerSynapse  *(numInVector/(double) Gaccumulation->numAdderTree)), numTileEachLayer[0][l], 0);
 				Gaccumulation->CalculatePower(ceil(weightMatrixCol/numColPerSynapse  *(numInVector/(double) Gaccumulation->numAdderTree)), numTileEachLayer[0][l]);
-				
+
 				*readDynamicEnergy += Gaccumulation->readDynamicEnergy;
-				
-				
+
 				// 230920 update
 				if (!param->sync_data_transfer) {
-					*readLatency += Gaccumulation->readLatency;
-					*coreLatencyAccum += Gaccumulation->readLatency;
+				*readLatency += Gaccumulation->readLatency;
+				*coreLatencyAccum += Gaccumulation->readLatency;
 				}
-							
-				
+
 				*coreEnergyAccum += Gaccumulation->readDynamicEnergy;
 			}
-			
-			// if this layer is followed by Max Pool
-			if (followedByMaxPool) {
-
-				// 230920 update
-				maxPool->CalculateLatency(1e20, 0, ceil((double) (numInVector * weightMatrixCol/numColPerSynapse/(double) maxPool->window)/maxPool->numMaxPooling));
-				maxPool->CalculatePower(ceil((double) (numInVector * weightMatrixCol/numColPerSynapse/(double) maxPool->window)/maxPool->numMaxPooling));
-
-				if (!param->sync_data_transfer) {
-					*readLatency += maxPool->readLatency;
-					*coreLatencyOther += maxPool->readLatency; 
-				}
-
-				*readDynamicEnergy += maxPool->readDynamicEnergy;
-				
-				*coreEnergyOther += maxPool->readDynamicEnergy;
-			}							  
-			
-			double numBitToLoadOut = weightMatrixRow*param->numBitInput*numInVector;
-			double numBitToLoadIn = ceil(weightMatrixCol/param->numColPerSynapse)*param->numBitInput*numInVector/(netStructure[l][6]? 4:1);
-			
-			// Anni update
-			if (param->globalBusType) {
-				
-				// 230920 update
-				double fraction = netStructure[l][2]*netStructure[l][3]*netStructure[l][4] * (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-
-				if (param->novelMapping && param->sync_data_transfer) GhTree->CalculateLatency(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil((numBitToLoadOut+numBitToLoadIn)/floor(GhTree->busWidth*(fraction/totalInput))));
-				else GhTree->CalculateLatency(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], CMTileheight, CMTilewidth, ceil((numBitToLoadOut+numBitToLoadIn)/ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile))));
-				if (param->novelMapping && param->sync_data_transfer) GhTree->CalculatePower(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil(GhTree->busWidth*(fraction/totalInput)), 
-							ceil((numBitToLoadOut*param->inputtoggle)/floor(GhTree->busWidth*(fraction/totalInput) )) + ceil((numBitToLoadIn*param->outputtoggle)/floor(GhTree->busWidth*(fraction/totalInput) ) ) );
-				else GhTree->CalculatePower(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], CMTileheight, CMTilewidth, ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile)), 
-							ceil((numBitToLoadOut*param->inputtoggle)/ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile) )) + ceil((numBitToLoadIn*param->outputtoggle)/ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile) ) ) );
-				
-				// GhTree->CalculateLatency(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], CMTileheight, CMTilewidth, ceil((numBitToLoadOut+numBitToLoadIn)/GhTree->busWidth));
-				// GhTree->CalculatePower(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], CMTileheight, CMTilewidth, GhTree->busWidth, 
-				// 					ceil((numBitToLoadOut+numBitToLoadIn)/GhTree->busWidth));
-			} else{
-				GBus->CalculateLatency(ceil(totalnumTileCol/2), ceil(totalnumTileRow/2), CMTileheight, CMTilewidth, \
-									ceil(numBitToLoadOut/GBus->busWidth*totalnumTileRow/numTileEachLayer[0][l]), ceil(numBitToLoadIn/GBus->busWidth*totalnumTileCol/numTileEachLayer[1][l]));
-				GBus->CalculatePower(ceil(totalnumTileCol/2), ceil(totalnumTileRow/2), CMTileheight, CMTilewidth, numBitToLoadOut*param->inputtoggle, numBitToLoadIn*param->outputtoggle);
-			}
-
-			// 230920 update
-			double chip_bufferclk = max(GhTree->critical_latency, 1.0); 
-			
-			globalBuffer->CalculateLatency(globalBuffer->interface_width, numBitToLoadOut/globalBuffer->interface_width,
-									globalBuffer->interface_width, numBitToLoadIn/globalBuffer->interface_width);
-			
-			globalBuffer->CalculatePower(globalBuffer->interface_width, numBitToLoadOut/globalBuffer->interface_width,
-									globalBuffer->interface_width, numBitToLoadIn/globalBuffer->interface_width);
-			
-			// since multi-core buffer has improve the parallelism
-
-			// 230920 update
-			if (param->sync_data_transfer) {
-				double fraction = netStructure[l][2]*netStructure[l][3]*netStructure[l][4] * (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-				
-				globalBuffer->readLatency *= chip_bufferclk * ceil(totalInput/fraction);
-				globalBuffer->writeLatency *= chip_bufferclk * ceil(totalInput/fraction);
-			
-			} else {
-				// since multi-core buffer has improve the parallelism
-				globalBuffer->readLatency /= MIN(numBufferCore, ceil(globalBusWidth/globalBuffer->interface_width));
-				globalBuffer->writeLatency /= MIN(numBufferCore, ceil(globalBusWidth/globalBuffer->interface_width));
-								
-			}				
-			
-			// Anni update: 
-			// each time, only a part of the ic is used to transfer data to a part of the tiles
-			// globalBuffer->readLatency *= ceil(totalNumTile/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
-			// globalBuffer->writeLatency *= ceil(totalNumTile/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
 		}
-	} else {   // novel Mapping
+	} else {   // novel mapping
 		for (int i=0; i<ceil((double) netStructure[l][2]*(double) numRowPerSynapse/(double) desiredPESizeNM); i++) {       // # of tiles in row
-			for (int j=0; j<ceil((double) netStructure[l][5]*(double) numColPerSynapse/(double) desiredPESizeNM); j++) {   // # of tiles in Column
+			for (int j=0; j<ceil((double) weightMatrixCol/(double) desiredPESizeNM); j++) {   // # of tiles in Column
+
 				double tileReadLatency = 0;
 				double tileReadDynamicEnergy = 0;
 				double tilebufferLatency = 0;
@@ -946,81 +974,75 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 				double tileEnergyADC = 0;
 				double tileEnergyAccum = 0;
 				double tileEnergyOther = 0;
-				
-				// novel mapping
-				int numtileEachLayerRow = ceil((double) netStructure[l][2]*(double) numRowPerSynapse/(double) desiredPESizeNM);
-				int numtileEachLayerCol = ceil((double) netStructure[l][5]*(double) numColPerSynapse/(double) desiredPESizeNM);
-				
-				int numRowMatrix = min(desiredPESizeNM*numPENM, weightMatrixRow-i*desiredPESizeNM*numPENM);
+
+				int numRowMatrix = min(desiredPESizeNM, weightMatrixRow-i*desiredPESizeNM);
 				int numColMatrix = min(desiredPESizeNM, weightMatrixCol-j*desiredPESizeNM);
-				
+
 				// assign weight and input to specific tile
 				vector<vector<double> > tileMemory;
-				tileMemory = ReshapeArray(newMemory, i*desiredPESizeNM, j*desiredPESizeNM, (int) netStructure[l][2]*numRowPerSynapse/numtileEachLayerRow, 
-									(int) netStructure[l][5]*numColPerSynapse/numtileEachLayerCol, numPENM, (int) netStructure[l][2]*numRowPerSynapse);
+				tileMemory = CopyArray(newMemory, i*desiredPESizeNM, j*desiredPESizeNM, numRowMatrix, numColMatrix);
 
 				vector<vector<double> > tileInput;
-				tileInput = ReshapeInput(inputVector, i*desiredPESizeNM, numInVector*param->numBitInput, 
-									(int) netStructure[l][2]*numRowPerSynapse/numtileEachLayerRow, numPENM, (int) netStructure[l][2]*numRowPerSynapse);
+				tileInput = CopyInput(inputVector, i*desiredPESizeNM, numInVector*param->numBitInput, numRowMatrix);
 
 				// Anni update: add &tileLeakageSRAMInUse
 				TileCalculatePerformance(tileMemory, tileMemory, tileInput, markNM[l], numPENM, desiredPESizeNM, speedUpEachLayer[0][l], speedUpEachLayer[1][l],
-									numRowMatrix, numColMatrix, numInVector*param->numBitInput, cell, 
-									&tileReadLatency, &tileReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &tilebufferLatency, &tilebufferDynamicEnergy, &tileicLatency, &tileicDynamicEnergy,
+									numRowMatrix, numColMatrix, numInVector*param->numBitInput, cell, &tileReadLatency, &tileReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse,
+									&tilebufferLatency, &tilebufferDynamicEnergy, &tileicLatency, &tileicDynamicEnergy,
 									&tileLatencyADC, &tileLatencyAccum, &tileLatencyOther, &tileEnergyADC, &tileEnergyAccum, &tileEnergyOther, CalculateclkFreq, clkPeriod);
-				
-	
+
 				*readLatency = MAX(tileReadLatency, (*readLatency));
 				*readDynamicEnergy += tileReadDynamicEnergy;
 				*bufferLatency = MAX(tilebufferLatency, (*bufferLatency));
 				*bufferDynamicEnergy += tilebufferDynamicEnergy;
 				*icLatency = MAX(tileicLatency, (*icLatency));
 				*icDynamicEnergy += tileicDynamicEnergy;
-				
+
 				*coreLatencyADC = MAX(tileLatencyADC, (*coreLatencyADC));
 				*coreLatencyAccum = MAX(tileLatencyAccum, (*coreLatencyAccum));
 				*coreLatencyOther = MAX(tileLatencyOther, (*coreLatencyOther));
-				
+
 				*coreEnergyADC += tileEnergyADC;
 				*coreEnergyAccum += tileEnergyAccum;
 				*coreEnergyOther += tileEnergyOther;
 			}
 		}
-		if(!CalculateclkFreq){
-			if (param->chipActivation) {
+		if (!CalculateclkFreq) {
+			if (includePostOps && param->chipActivation) {
 				if (param->reLu) {
 					GreLu->CalculateLatency(ceil(numInVector*netStructure[l][5]/(double) GreLu->numUnit));
 					GreLu->CalculatePower(ceil(numInVector*netStructure[l][5]/(double) GreLu->numUnit));
+
 					// 230920 update
-					if (!param->sync_data_transfer)	{
-						*readLatency += GreLu->readLatency;
-						*coreLatencyOther += GreLu->readLatency;
+					if (!param->sync_data_transfer) {
+					*readLatency += GreLu->readLatency;
+					*coreLatencyOther += GreLu->readLatency;
 					}
 
 					*readDynamicEnergy += GreLu->readDynamicEnergy;
 					*coreEnergyOther += GreLu->readDynamicEnergy;
-
 				} else {
 					Gsigmoid->CalculateLatency(ceil(numInVector*netStructure[l][5]/Gsigmoid->numEntry));
 					Gsigmoid->CalculatePower(ceil(numInVector*netStructure[l][5]/Gsigmoid->numEntry));
-					
+
 					// 230920 update
-					if (!param->sync_data_transfer)	{	
-						*readLatency += Gsigmoid->readLatency;
-						*coreLatencyOther += Gsigmoid->readLatency;
+					if (!param->sync_data_transfer) {
+					*readLatency += Gsigmoid->readLatency;
+					*coreLatencyOther += Gsigmoid->readLatency;
 					}
 
 					*readDynamicEnergy += Gsigmoid->readDynamicEnergy;
+
 					*coreEnergyOther += Gsigmoid->readDynamicEnergy;
 				}
 			}
-			
-			if (numTileEachLayer[0][l] > 1) {   
+
+			if (numTileEachLayer[0][l] > 1) {
 				// 230920 update
-				Gaccumulation->CalculateLatency(ceil(weightMatrixCol/numColPerSynapse *(numInVector/(double) Gaccumulation->numAdderTree)), numTileEachLayer[0][l], 0);
+				Gaccumulation->CalculateLatency(ceil(weightMatrixCol/numColPerSynapse*(numInVector/(double) Gaccumulation->numAdderTree)), numTileEachLayer[0][l], 0);
 				Gaccumulation->CalculatePower(ceil(weightMatrixCol/numColPerSynapse*(numInVector/(double) Gaccumulation->numAdderTree)), numTileEachLayer[0][l]);
 
-				// 230920 update 
+				// 230920 update
 				if (!param->sync_data_transfer) {
 				*readLatency += Gaccumulation->readLatency;
 				*coreLatencyAccum += Gaccumulation->readLatency;
@@ -1029,122 +1051,310 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 				*readDynamicEnergy += Gaccumulation->readDynamicEnergy;
 				*coreEnergyAccum += Gaccumulation->readDynamicEnergy;
 			}
-			
-			// if this layer is followed by Max Pool
-			if (followedByMaxPool) {
+		}
+	}
 
-				// 230920 update
-				maxPool->CalculateLatency(1e20, 0, ceil((double) (numInVector * weightMatrixCol/numColPerSynapse/(double) maxPool->window)/maxPool->numMaxPooling));
-				maxPool->CalculatePower(ceil((double) (numInVector * weightMatrixCol/numColPerSynapse/(double) maxPool->window)/maxPool->numMaxPooling));
-				
-				// 230920 update
+	if (includePostOps && !CalculateclkFreq){
+		if (!param->chipActivation){
+			double numOutput = numInVector*netStructure[l][5];
+			double numOutputperTile = ceil(numOutput/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
+			// pooling layers is conv + pooling + activation
+			if (followedByMaxPool) {
+				maxPool->CalculateLatency(numOutputperTile);
+				maxPool->CalculatePower(numOutputperTile);
 				if (!param->sync_data_transfer) {
 				*readLatency += maxPool->readLatency;
 				*coreLatencyOther += maxPool->readLatency;
 				}
-
 				*readDynamicEnergy += maxPool->readDynamicEnergy;
-				
 				*coreEnergyOther += maxPool->readDynamicEnergy;
 			}
-			double numBitToLoadOut = weightMatrixRow*param->numBitInput*numInVector/netStructure[l][3];
-			double numBitToLoadIn = ceil(weightMatrixCol/param->numColPerSynapse)*param->numBitInput*numInVector/(netStructure[l][6]? 4:1);
-			
-			// Anni update
-			if (param->globalBusType) {
-
-				// 230920 update
-				double fraction = netStructure[l][2]*netStructure[l][4] * (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-				
-				if (param->novelMapping && param->sync_data_transfer) GhTree->CalculateLatency(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil((numBitToLoadOut+numBitToLoadIn)/floor(GhTree->busWidth*(fraction/totalInput))));
-				else GhTree->CalculateLatency(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil((numBitToLoadOut+numBitToLoadIn)/ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile))));
-
-				if (param->novelMapping && param->sync_data_transfer) GhTree->CalculatePower(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil(GhTree->busWidth*(fraction/totalInput)), 
-																ceil((numBitToLoadOut*param->inputtoggle)/floor(GhTree->busWidth*(fraction/totalInput))) + ceil((numBitToLoadIn*param->outputtoggle)/floor(GhTree->busWidth*(fraction/totalInput))));
-				else GhTree->CalculatePower(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile)), 
-																ceil((numBitToLoadOut*param->inputtoggle)/ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile))) + ceil((numBitToLoadIn*param->outputtoggle)/ceil(GhTree->busWidth*(numTileEachLayer[0][l]*numTileEachLayer[1][l]/totalNumTile))));
-				// GhTree->CalculateLatency(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, ceil((numBitToLoadOut+numBitToLoadIn)/GhTree->busWidth));
-				// GhTree->CalculatePower(0, 0, tileLocaEachLayer[0][l], tileLocaEachLayer[1][l], NMTileheight, NMTilewidth, GhTree->busWidth, 
-				// 				ceil((numBitToLoadOut+numBitToLoadIn)/GhTree->busWidth));
-			} else {
-				GBus->CalculateLatency(ceil(totalnumTileCol/2), ceil(totalnumTileRow/2), NMTileheight, NMTilewidth, \
-									ceil(numBitToLoadOut/GBus->busWidth*totalnumTileRow/numTileEachLayer[0][l]), ceil(numBitToLoadIn/GBus->busWidth*totalnumTileCol/numTileEachLayer[1][l]));
-				GBus->CalculatePower(ceil(totalnumTileCol/2), ceil(totalnumTileRow/2), NMTileheight, NMTilewidth, numBitToLoadOut*param->inputtoggle, numBitToLoadIn*param->outputtoggle);
-			}
-
-			globalBuffer->CalculateLatency(globalBuffer->interface_width, numBitToLoadOut/globalBuffer->interface_width,
-									globalBuffer->interface_width, numBitToLoadIn/globalBuffer->interface_width);
-			globalBuffer->CalculatePower(globalBuffer->interface_width, numBitToLoadOut/globalBuffer->interface_width,
-									globalBuffer->interface_width, numBitToLoadIn/globalBuffer->interface_width);
-			// since multi-core buffer has improve the parallelism
-			// cout<<"before numCore globalBuffer->readLatency: "<<globalBuffer->readLatency<<"	globalBuffer->writeLatency: "<<globalBuffer->writeLatency<<endl;
-			// cout<<"numBufferCore: "<<numBufferCore<<"	ceil(globalBusWidth/globalBuffer->interface_width): "<<ceil(globalBusWidth/globalBuffer->interface_width)<<endl;
-			
-			// 230920 update
-			double chip_bufferclk = max(GhTree->critical_latency, 1.0); 
-
-			// 230920 update
-			if (param->sync_data_transfer) {				
-				double fraction = netStructure[l][2]*netStructure[l][4] * (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-				globalBuffer->readLatency *= chip_bufferclk * ceil(totalInput/fraction);
-				globalBuffer->writeLatency *= chip_bufferclk * ceil(totalInput/fraction);
-			}
-
-			else {
-				// since multi-core buffer has improve the parallelism
-				globalBuffer->readLatency /= MIN(numBufferCore, ceil(globalBusWidth/globalBuffer->interface_width));
-				globalBuffer->writeLatency /= MIN(numBufferCore, ceil(globalBusWidth/globalBuffer->interface_width));
-				// each time, only a part of the ic is used to transfer data to a part of the tiles				
-			}			
-
-			// Anni update
-			// each time, only a part of the ic is used to transfer data to a part of the tiles
-			// globalBuffer->readLatency *= ceil(totalNumTile/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
-			// globalBuffer->writeLatency *= ceil(totalNumTile/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));	
 		}
-	}		
-	if(!CalculateclkFreq){
-		if (param->sync_data_transfer) {
-			*bufferLatency += globalBuffer->readLatency + globalBuffer->writeLatency;
-			*icLatency = 0;
-			*readLatency += globalBuffer->readLatency + globalBuffer->writeLatency;
-			*coreLatencyOther = globalBuffer->readLatency + globalBuffer->writeLatency;
-		} 
-		else {
+	}
+
+	if (!param->pipeline) {
+		if (includePostOps) {
+			if (param->globalBusType) {
+				GhTree->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+				GhTree->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+			} else {
+				GBus->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+				GBus->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+			}
 
 			*bufferLatency += globalBuffer->readLatency + globalBuffer->writeLatency;
 			*icLatency += GhTree->readLatency + GBus->readLatency;
 			*readLatency += globalBuffer->readLatency + globalBuffer->writeLatency + GhTree->readLatency + GBus->readLatency;
 			*coreLatencyOther += globalBuffer->readLatency + globalBuffer->writeLatency + GhTree->readLatency + GBus->readLatency;
-		}
 
-		*bufferDynamicEnergy += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy;
-		//Anni update
-		
-		*icDynamicEnergy += GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
-		
-		
-		*readDynamicEnergy += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy + GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
-	
-		*coreEnergyOther += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy + GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+			*bufferDynamicEnergy += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy;
+			//Anni update
+
+			*icDynamicEnergy += GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+
+
+			*readDynamicEnergy += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy + GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+
+			*coreEnergyOther += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy + GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+		}
 
 		*leakage = tileLeakage;
 		// Anni update
 		*leakageSRAMInUse = tileLeakageSRAMInUse;
 	}
-	return 0;
 }
 
+// Anni update: add double *leakageSRAMInUse
+double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech, MemCell& cell, int layerNumber, const string &newweightfile, const string &oldweightfile, const string &inputfile, bool followedByMaxPool, 
+						const vector<vector<double> > &netStructure, const vector<int> &markNM, const vector<vector<double> > &numTileEachLayer, const vector<vector<double> > &utilizationEachLayer, 
+						const vector<vector<double> > &speedUpEachLayer, const vector<vector<double> > &tileLocaEachLayer, double numPENM, double desiredPESizeNM, double desiredTileSizeCM, 
+						double desiredPESizeCM, double CMTileheight, double CMTilewidth, double NMTileheight, double NMTilewidth,
+						double *readLatency, double *readDynamicEnergy, double *leakage, double *leakageSRAMInUse, double *bufferLatency, double *bufferDynamicEnergy, double *icLatency, double *icDynamicEnergy, 
+						double *coreLatencyADC, double *coreLatencyAccum, double *coreLatencyOther, double *coreEnergyADC, double *coreEnergyAccum, double *coreEnergyOther, bool CalculateclkFreq, double *clkPeriod) {
+	
+	int numRowPerSynapse, numColPerSynapse;
+	numRowPerSynapse = param->numRowPerSynapse;
+	numColPerSynapse = param->numColPerSynapse;
+	
+	// only get performance of single layer
+	int l = layerNumber;
+	if (netStructure[l][5] <= 0) {
+		*readLatency = 0;
+		*readDynamicEnergy = 0;
+		*leakage = 0;
+		*leakageSRAMInUse = 0;
+		*bufferLatency = 0;
+		*bufferDynamicEnergy = 0;
+		*icLatency = 0;
+		*icDynamicEnergy = 0;
+		*coreEnergyADC = 0;
+		*coreEnergyAccum = 0;
+		*coreEnergyOther = 0;
+		*coreLatencyADC = 0;
+		*coreLatencyAccum = 0;
+		*coreLatencyOther = 0;
+		return 0;
+	}
 
+	if (!param->bitPlaneMappingMode) {
+		// get weight matrix file Size
+		int weightMatrixRow = netStructure[l][2]*netStructure[l][3]*netStructure[l][4]*numRowPerSynapse;
+		int weightMatrixCol = netStructure[l][5]*numColPerSynapse;
+
+		vector<vector<double> > inputVector;
+		inputVector = LoadInInputData(inputfile);
+		vector<vector<double> > newMemory;
+		newMemory = LoadInWeightData(newweightfile, numRowPerSynapse, numColPerSynapse, param->maxConductance, param->minConductance);
+
+		ChipCalculatePerformanceWithMemory(inputParameter, tech, cell, l, followedByMaxPool,
+				netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer, numPENM,
+				desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+				inputVector, newMemory, weightMatrixRow, weightMatrixCol,
+				readLatency, readDynamicEnergy, leakage, leakageSRAMInUse, bufferLatency, bufferDynamicEnergy, icLatency, icDynamicEnergy,
+				coreLatencyADC, coreLatencyAccum, coreLatencyOther, coreEnergyADC, coreEnergyAccum, coreEnergyOther, true, CalculateclkFreq, clkPeriod);
+		return 0;
+	}
+
+	int originalNumColPerSynapse = param->numColPerSynapse;
+	param->numColPerSynapse = 1;
+
+	int weightMatrixRow = netStructure[l][2]*netStructure[l][3]*netStructure[l][4]*numRowPerSynapse;
+	int weightMatrixCol = netStructure[l][5];
+	vector<vector<double> > inputVector;
+	inputVector = LoadInInputData(inputfile);
+
+	double maxReadLatency = 0;
+	double maxBufferLatency = 0;
+	double maxIcLatency = 0;
+	double maxCoreLatencyADC = 0;
+	double maxCoreLatencyAccum = 0;
+	double maxCoreLatencyOther = 0;
+	double totalReadDynamicEnergy = 0;
+	double totalBufferDynamicEnergy = 0;
+	double totalIcDynamicEnergy = 0;
+	double totalCoreEnergyADC = 0;
+	double totalCoreEnergyAccum = 0;
+	double totalCoreEnergyOther = 0;
+	double planeLeakage = 0;
+	double planeLeakageSRAMInUse = 0;
+
+	int planeCount = 0;
+	int synapseBit = param->synapseBit;
+
+	for (int b = 0; b < synapseBit; b++) {
+		bool planeAnalog = IsPlaneAnalog(l, b);
+		if (param->activePlaneType == 1 && !planeAnalog) {
+			continue;
+		}
+		if (param->activePlaneType == 2 && planeAnalog) {
+			continue;
+		}
+		planeCount++;
+		vector<vector<double> > planeMemory = LoadInWeightPlaneData(newweightfile, b, numRowPerSynapse, param->maxConductance, param->minConductance);
+
+		double planeReadLatency = 0;
+		double planeReadDynamicEnergy = 0;
+		double planeLeakagePower = 0;
+		double planeLeakagePowerInUse = 0;
+		double planeBufferLatency = 0;
+		double planeBufferDynamicEnergy = 0;
+		double planeIcLatency = 0;
+		double planeIcDynamicEnergy = 0;
+		double planeCoreLatencyADC = 0;
+		double planeCoreLatencyAccum = 0;
+		double planeCoreLatencyOther = 0;
+		double planeCoreEnergyADC = 0;
+		double planeCoreEnergyAccum = 0;
+		double planeCoreEnergyOther = 0;
+
+		ChipCalculatePerformanceWithMemory(inputParameter, tech, cell, l, followedByMaxPool,
+				netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer, numPENM,
+				desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+				inputVector, planeMemory, weightMatrixRow, weightMatrixCol,
+				&planeReadLatency, &planeReadDynamicEnergy, &planeLeakagePower, &planeLeakagePowerInUse,
+				&planeBufferLatency, &planeBufferDynamicEnergy, &planeIcLatency, &planeIcDynamicEnergy,
+				&planeCoreLatencyADC, &planeCoreLatencyAccum, &planeCoreLatencyOther,
+				&planeCoreEnergyADC, &planeCoreEnergyAccum, &planeCoreEnergyOther, false, CalculateclkFreq, clkPeriod);
+
+		maxReadLatency = MAX(maxReadLatency, planeReadLatency);
+		maxBufferLatency = MAX(maxBufferLatency, planeBufferLatency);
+		maxIcLatency = MAX(maxIcLatency, planeIcLatency);
+		maxCoreLatencyADC = MAX(maxCoreLatencyADC, planeCoreLatencyADC);
+		maxCoreLatencyAccum = MAX(maxCoreLatencyAccum, planeCoreLatencyAccum);
+		maxCoreLatencyOther = MAX(maxCoreLatencyOther, planeCoreLatencyOther);
+
+		totalReadDynamicEnergy += planeReadDynamicEnergy;
+		totalBufferDynamicEnergy += planeBufferDynamicEnergy;
+		totalIcDynamicEnergy += planeIcDynamicEnergy;
+		totalCoreEnergyADC += planeCoreEnergyADC;
+		totalCoreEnergyAccum += planeCoreEnergyAccum;
+		totalCoreEnergyOther += planeCoreEnergyOther;
+
+		planeLeakage = planeLeakagePower;
+		planeLeakageSRAMInUse = planeLeakagePowerInUse;
+	}
+
+	if (planeCount == 0) {
+		*readLatency = 0;
+		*readDynamicEnergy = 0;
+		*leakage = 0;
+		*leakageSRAMInUse = 0;
+		*bufferLatency = 0;
+		*bufferDynamicEnergy = 0;
+		*icLatency = 0;
+		*icDynamicEnergy = 0;
+		*coreEnergyADC = 0;
+		*coreEnergyAccum = 0;
+		*coreEnergyOther = 0;
+		*coreLatencyADC = 0;
+		*coreLatencyAccum = 0;
+		*coreLatencyOther = 0;
+		param->numColPerSynapse = originalNumColPerSynapse;
+		return 0;
+	}
+
+	int numInVector = (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
+	double planeShiftLatency = 0;
+	double planeShiftEnergy = 0;
+	EstimatePlaneShiftAdd(inputParameter, tech, cell, weightMatrixRow, weightMatrixCol, numInVector, &planeShiftLatency, &planeShiftEnergy);
+
+	int reuseFactor = 1;
+	if (param->planeShiftReuseMode != 0 && param->numPlaneShiftUnitsPerPE > 0) {
+		reuseFactor = (int)ceil((double)planeCount/(double)param->numPlaneShiftUnitsPerPE);
+	}
+	double shiftLatency = planeShiftLatency * reuseFactor;
+	double shiftEnergy = planeShiftEnergy * planeCount;
+
+	*readLatency = maxReadLatency + shiftLatency;
+	*bufferLatency = maxBufferLatency;
+	*icLatency = maxIcLatency;
+	*coreLatencyADC = maxCoreLatencyADC;
+	*coreLatencyAccum = maxCoreLatencyAccum + shiftLatency;
+	*coreLatencyOther = maxCoreLatencyOther;
+
+	*readDynamicEnergy = totalReadDynamicEnergy + shiftEnergy;
+	*bufferDynamicEnergy = totalBufferDynamicEnergy;
+	*icDynamicEnergy = totalIcDynamicEnergy;
+	*coreEnergyADC = totalCoreEnergyADC;
+	*coreEnergyAccum = totalCoreEnergyAccum + shiftEnergy;
+	*coreEnergyOther = totalCoreEnergyOther;
+
+	if (!CalculateclkFreq) {
+		if (param->chipActivation) {
+			if (param->reLu) {
+				GreLu->CalculateLatency(ceil(numInVector*netStructure[l][5]/(double) GreLu->numUnit));
+				GreLu->CalculatePower(ceil(numInVector*netStructure[l][5]/(double) GreLu->numUnit));
+				if (!param->sync_data_transfer) {
+				*readLatency += GreLu->readLatency;
+				*coreLatencyOther += GreLu->readLatency;
+				}
+				*readDynamicEnergy += GreLu->readDynamicEnergy;
+				*coreEnergyOther += GreLu->readDynamicEnergy;
+			} else {
+				Gsigmoid->CalculateLatency(ceil(numInVector*netStructure[l][5]/Gsigmoid->numEntry));
+				Gsigmoid->CalculatePower(ceil(numInVector*netStructure[l][5]/Gsigmoid->numEntry));
+				if (!param->sync_data_transfer) {
+				*readLatency += Gsigmoid->readLatency;
+				*coreLatencyOther += Gsigmoid->readLatency;
+				}
+				*readDynamicEnergy += Gsigmoid->readDynamicEnergy;
+				*coreEnergyOther += Gsigmoid->readDynamicEnergy;
+			}
+		} else {
+			double numOutput = numInVector*netStructure[l][5];
+			double numOutputperTile = ceil(numOutput/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
+			if (followedByMaxPool) {
+				maxPool->CalculateLatency(numOutputperTile);
+				maxPool->CalculatePower(numOutputperTile);
+				if (!param->sync_data_transfer) {
+				*readLatency += maxPool->readLatency;
+				*coreLatencyOther += maxPool->readLatency;
+				}
+				*readDynamicEnergy += maxPool->readDynamicEnergy;
+				*coreEnergyOther += maxPool->readDynamicEnergy;
+			}
+		}
+	}
+
+	if (!param->pipeline) {
+		if (param->globalBusType) {
+			GhTree->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+			GhTree->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+		} else {
+			GBus->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+			GBus->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+		}
+
+		*bufferLatency += globalBuffer->readLatency + globalBuffer->writeLatency;
+		*icLatency += GhTree->readLatency + GBus->readLatency;
+		*readLatency += globalBuffer->readLatency + globalBuffer->writeLatency + GhTree->readLatency + GBus->readLatency;
+		*coreLatencyOther += globalBuffer->readLatency + globalBuffer->writeLatency + GhTree->readLatency + GBus->readLatency;
+
+		*bufferDynamicEnergy += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy;
+		*icDynamicEnergy += GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+		*readDynamicEnergy += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy + GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+		*coreEnergyOther += globalBuffer->readDynamicEnergy + globalBuffer->writeDynamicEnergy + GhTree->readDynamicEnergy + GBus->readDynamicEnergy;
+	}
+
+	*leakage = planeLeakage;
+	*leakageSRAMInUse = planeLeakageSRAMInUse;
+
+	param->numColPerSynapse = originalNumColPerSynapse;
+	return 0;
+}
 
 vector<double> TileDesignCM(double tileSize, const vector<int > &markNM, const vector<vector<double> > &netStructure, int numRowPerSynapse, int numColPerSynapse) {
 	double numTileTotal = 0;
 	double matrixTotalCM = 0;
 	double utilization = 0;
 	for (int i=0; i<netStructure.size(); i++) {
+		double effectiveOut = GetEffectiveOutCols(netStructure, i);
+		if (effectiveOut <= 0) {
+			continue;
+		}
 		if (markNM[i] == 0) {
-			numTileTotal += ceil((double) netStructure[i][2]*(double) netStructure[i][3]*(double) netStructure[i][4]*(double) numRowPerSynapse/(double) tileSize) * ceil(netStructure[i][5]*numColPerSynapse/tileSize);
-			matrixTotalCM += netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*netStructure[i][5]*numColPerSynapse;
+			numTileTotal += ceil((double) netStructure[i][2]*(double) netStructure[i][3]*(double) netStructure[i][4]*(double) numRowPerSynapse/(double) tileSize) * ceil(effectiveOut*numColPerSynapse/tileSize);
+			matrixTotalCM += netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*effectiveOut*numColPerSynapse;
 		}
 	}
 	utilization = matrixTotalCM/(numTileTotal*tileSize*tileSize);
@@ -1162,9 +1372,13 @@ vector<double> TileDesignNM(double peSize, const vector<int > &markNM, const vec
 	double matrixTotalNM = 0;
 	double utilization = 0;
 	for (int i=0; i<netStructure.size(); i++) {
+		double effectiveOut = GetEffectiveOutCols(netStructure, i);
+		if (effectiveOut <= 0) {
+			continue;
+		}
 		if (markNM[i] == 1) {
-			numTileTotal += ceil((double) netStructure[i][2]*(double) numRowPerSynapse/(double) peSize) * ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) peSize);
-			matrixTotalNM += netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*netStructure[i][5]*numColPerSynapse;
+			numTileTotal += ceil((double) netStructure[i][2]*(double) numRowPerSynapse/(double) peSize) * ceil((double) effectiveOut*(double) numColPerSynapse/(double) peSize);
+			matrixTotalNM += netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*effectiveOut*numColPerSynapse;
 		}
 	}
 	utilization = matrixTotalNM/(numTileTotal*peSize*peSize*numPENM);
@@ -1184,19 +1398,25 @@ vector<vector<double> > PEDesign(bool Design, double peSize, double desiredTileS
 	for (int i=0; i<netStructure.size(); i++) {
 		int actualDupRow = 0;
 		int actualDupCol = 0;
+		double effectiveOut = GetEffectiveOutCols(netStructure, i);
+		if (effectiveOut <= 0) {
+			peDupRow.push_back(0);
+			peDupCol.push_back(0);
+			continue;
+		}
 		if (markNM[i] ==0) {
-			if ( (netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse <= desiredTileSize)||(netStructure[i][5]*numColPerSynapse <= desiredTileSize) ) {
+			if ( (netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse <= desiredTileSize)||(effectiveOut*numColPerSynapse <= desiredTileSize) ) {
 				int peForOneMatrixRow = ceil((double) netStructure[i][2]*(double) netStructure[i][3]*(double) netStructure[i][4]*(double) numRowPerSynapse/(double) peSize);
-				int peForOneMatrixCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) peSize);
+				int peForOneMatrixCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) peSize);
 				int numPERow = ceil((double) desiredTileSize/(double) peSize);
 				int numPECol = ceil((double) desiredTileSize/(double) peSize);
 				actualDupRow = floor(numPERow/peForOneMatrixRow)==0? 1:floor(numPERow/peForOneMatrixRow);
 				actualDupCol = floor(numPECol/peForOneMatrixCol)==0? 1:floor(numPECol/peForOneMatrixCol);
-				matrixTotalCM += actualDupRow*actualDupCol*netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*netStructure[i][5]*numColPerSynapse;
+				matrixTotalCM += actualDupRow*actualDupCol*netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*effectiveOut*numColPerSynapse;
 			} else {
 				actualDupRow = 1;
 				actualDupCol = 1;
-				matrixTotalCM += actualDupRow*actualDupCol*netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*netStructure[i][5]*numColPerSynapse;
+				matrixTotalCM += actualDupRow*actualDupCol*netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse*effectiveOut*numColPerSynapse;
 			}
 		} else {
 			actualDupRow = 1;
@@ -1238,10 +1458,16 @@ vector<vector<double> > SubArrayDup(double desiredPESizeCM, double desiredPESize
 	for (int i=0; i<netStructure.size(); i++) {
 		int actualDupRow = 0;
 		int actualDupCol = 0;
+		double effectiveOut = GetEffectiveOutCols(netStructure, i);
+		if (effectiveOut <= 0) {
+			subArrayDupRow.push_back(0);
+			subArrayDupCol.push_back(0);
+			continue;
+		}
 		if (markNM[i] == 0){
-			if ( (netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse <= desiredPESizeCM)||(netStructure[i][5]*numColPerSynapse <= desiredPESizeCM) ) {
+			if ( (netStructure[i][2]*netStructure[i][3]*netStructure[i][4]*numRowPerSynapse <= desiredPESizeCM)||(effectiveOut*numColPerSynapse <= desiredPESizeCM) ) {
 				int arrayForOneMatrixRow = ceil((double) netStructure[i][2]*(double) netStructure[i][3]*(double) netStructure[i][4]*(double) numRowPerSynapse/(double) param->numRowSubArray);
-				int arrayForOneMatrixCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) param->numColSubArray);
+				int arrayForOneMatrixCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) param->numColSubArray);
 				int numSubArrayRow = ceil((double) desiredPESizeCM/(double) param->numRowSubArray);
 				int numSubArrayCol = ceil((double) desiredPESizeCM/(double) param->numColSubArray);
 				actualDupRow = floor(numSubArrayRow/arrayForOneMatrixRow)==0? 1:floor(numSubArrayRow/arrayForOneMatrixRow);
@@ -1251,9 +1477,9 @@ vector<vector<double> > SubArrayDup(double desiredPESizeCM, double desiredPESize
 				actualDupCol = 1;
 			}
 		} else {
-			if ( (netStructure[i][2]*numRowPerSynapse <= desiredPESizeNM)||(netStructure[i][5]*numColPerSynapse <= desiredPESizeNM) ) {
+			if ( (netStructure[i][2]*numRowPerSynapse <= desiredPESizeNM)||(effectiveOut*numColPerSynapse <= desiredPESizeNM) ) {
 				int arrayForOneMatrixRow = ceil((double) netStructure[i][2]*(double) numRowPerSynapse/(double) param->numRowSubArray);
-				int arrayForOneMatrixCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) param->numColSubArray);
+				int arrayForOneMatrixCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) param->numColSubArray);
 				int numSubArrayRow = ceil((double) desiredPESizeNM/(double) param->numRowSubArray);
 				int numSubArrayCol = ceil((double) desiredPESizeNM/(double) param->numColSubArray);
 				actualDupRow = floor(numSubArrayRow/arrayForOneMatrixRow)==0? 1:floor(numSubArrayRow/arrayForOneMatrixRow);
@@ -1286,14 +1512,25 @@ vector<vector<double> > OverallEachLayer(bool utilization, bool speedUp, const v
 	for (int i=0; i<netStructure.size(); i++) {
 		vector<double> utilization;
 		double numtileEachLayerRow, numtileEachLayerCol, utilizationEach;
+		double effectiveOut = GetEffectiveOutCols(netStructure, i);
+		if (effectiveOut <= 0) {
+			numTileEachLayerRow.push_back(0);
+			numTileEachLayerCol.push_back(0);
+			utilization.push_back(0);
+			utilizationEachLayer.push_back(utilization);
+			speedUpEachLayerRow.push_back(0);
+			speedUpEachLayerCol.push_back(0);
+			utilization.clear();
+			continue;
+		}
 		if (markNM[i] == 0) {
 			// conventional mapping
 			if (!param->pipeline) {
 				// layer-by-layer process
 				numtileEachLayerRow = ceil((double) netStructure[i][2]*(double) netStructure[i][3]*(double) netStructure[i][4]*(double) numRowPerSynapse/desiredTileSizeCM);
-				numtileEachLayerCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) desiredTileSizeCM);
+				numtileEachLayerCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) desiredTileSizeCM);
 				utilizationEach = (peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i]*netStructure[i][2]*netStructure[i][3]*netStructure[i][4]
-											*numRowPerSynapse*netStructure[i][5]*numColPerSynapse)/(numtileEachLayerRow*numtileEachLayerCol*desiredTileSizeCM*desiredTileSizeCM);
+											*numRowPerSynapse*effectiveOut*numColPerSynapse)/(numtileEachLayerRow*numtileEachLayerCol*desiredTileSizeCM*desiredTileSizeCM);
 
 				utilization.push_back(utilizationEach);
 			} else {
@@ -1301,10 +1538,10 @@ vector<vector<double> > OverallEachLayer(bool utilization, bool speedUp, const v
 				// original design
 				numtileEachLayerRow = ceil((double) netStructure[i][2]*(double) netStructure[i][3]*(double) netStructure[i][4]*(double) numRowPerSynapse/desiredTileSizeCM)
 										*ceil(pipelineSpeedUp[i]/(peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i]));
-				numtileEachLayerCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) desiredTileSizeCM);
+				numtileEachLayerCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) desiredTileSizeCM);
 
 				utilizationEach = (MAX(pipelineSpeedUp[i], peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i])*netStructure[i][2]*netStructure[i][3]*netStructure[i][4]
-									*numRowPerSynapse*netStructure[i][5]*numColPerSynapse)/(numtileEachLayerRow*numtileEachLayerCol*desiredTileSizeCM*desiredTileSizeCM);
+									*numRowPerSynapse*effectiveOut*numColPerSynapse)/(numtileEachLayerRow*numtileEachLayerCol*desiredTileSizeCM*desiredTileSizeCM);
 
 				utilization.push_back(utilizationEach);
 			}
@@ -1312,8 +1549,8 @@ vector<vector<double> > OverallEachLayer(bool utilization, bool speedUp, const v
 			if (!param->pipeline) {
 				// novel mapping
 				numtileEachLayerRow = ceil((double) netStructure[i][2]*(double) numRowPerSynapse/(double) desiredPESizeNM);
-				numtileEachLayerCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) desiredPESizeNM);
-				utilizationEach = (peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i]*netStructure[i][2]*numPENM*numRowPerSynapse*netStructure[i][5]
+				numtileEachLayerCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) desiredPESizeNM);
+				utilizationEach = (peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i]*netStructure[i][2]*numPENM*numRowPerSynapse*effectiveOut
 											*numColPerSynapse)/(numtileEachLayerRow*numtileEachLayerCol*desiredPESizeNM*desiredPESizeNM*numPENM);
 				
 				utilization.push_back(utilizationEach);
@@ -1321,8 +1558,8 @@ vector<vector<double> > OverallEachLayer(bool utilization, bool speedUp, const v
 				// novel mapping
 				numtileEachLayerRow = ceil((double) netStructure[i][2]*(double) numRowPerSynapse/(double) desiredPESizeNM)
 										*ceil(pipelineSpeedUp[i]/(peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i]));
-				numtileEachLayerCol = ceil((double) netStructure[i][5]*(double) numColPerSynapse/(double) desiredPESizeNM);
-				utilizationEach = (MAX(pipelineSpeedUp[i], peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i])*netStructure[i][2]*numPENM*numRowPerSynapse*netStructure[i][5]
+				numtileEachLayerCol = ceil((double) effectiveOut*(double) numColPerSynapse/(double) desiredPESizeNM);
+				utilizationEach = (MAX(pipelineSpeedUp[i], peDup[0][i]*peDup[1][i]*subArrayDup[0][i]*subArrayDup[1][i])*netStructure[i][2]*numPENM*numRowPerSynapse*effectiveOut
 											*numColPerSynapse)/(numtileEachLayerRow*numtileEachLayerCol*desiredPESizeNM*desiredPESizeNM*numPENM);
 				
 				utilization.push_back(utilizationEach);
@@ -1471,6 +1708,69 @@ vector<vector<double> > LoadInWeightData(const string &weightfile, int numRowPer
 	}
 	fileone.close();
 	
+	return weight;
+	weight.clear();
+}
+
+vector<vector<double> > LoadInWeightPlaneData(const string &weightfile, int planeIndex, int numRowPerSynapse, double maxConductance, double minConductance) {
+	ifstream fileone(weightfile.c_str());
+	string lineone;
+	string valone;
+
+	int ROW = 0;
+	int COL = 0;
+
+	if (!fileone.good()) {
+		cerr << "Error: the fileone cannot be opened!" << endl;
+		exit(1);
+	} else {
+		while (getline(fileone, lineone, '\n')) {
+			ROW++;
+		}
+		fileone.clear();
+		fileone.seekg(0, ios::beg);
+		if (getline(fileone, lineone, '\n')) {
+			istringstream iss(lineone);
+			while (getline(iss, valone, ',')) {
+				COL++;
+			}
+		}
+	}
+	fileone.clear();
+	fileone.seekg(0, ios::beg);
+
+	double NormalizedMin = 0;
+	double NormalizedMax = pow(2, param->synapseBit);
+	double RealMax = param->algoWeightMax;
+	double RealMin = param->algoWeightMin;
+
+	vector<vector<double> > weight;
+	for (int row = 0; row < ROW; row++) {
+		vector<double> weightrow;
+		getline(fileone, lineone, '\n');
+		istringstream iss;
+		iss.str(lineone);
+		for (int col = 0; col < COL; col++) {
+			while (getline(iss, valone, ',')) {
+				istringstream fs;
+				fs.str(valone);
+				double f = 0;
+				fs >> f;
+				double newdata = ((NormalizedMax - NormalizedMin) / (RealMax - RealMin) * (f - RealMax) + NormalizedMax);
+				if (newdata >= 0) {
+					newdata += 0.5;
+				} else {
+					newdata -= 0.5;
+				}
+				int value = (int)newdata;
+				int bit = (value >> planeIndex) & 1;
+				weightrow.push_back(bit ? maxConductance : minConductance);
+			}
+		}
+		weight.push_back(weightrow);
+	}
+	fileone.close();
+
 	return weight;
 	weight.clear();
 }
@@ -1639,14 +1939,3 @@ vector<vector<double> > ReshapeInput(const vector<vector<double> > &orginal, int
 	return copy;
 	copy.clear();
 } 
-
-
-
-
-
-
-
-
-
-
-

@@ -32,6 +32,22 @@ quant_map = [_quant_entry(torch.nn, "Conv2d", quant_nn.QuantConv2d),
              _quant_entry(torch.nn, "AvgPool2d", quant_nn.QuantAvgPool2d),
              _quant_entry(torch.nn, "AdaptiveAvgPool2d", cim.CIMAdaptiveAvgPool2d)]
 
+def _normalize_bit_slice_thresholds(raw_thresholds, num_layers):
+    if raw_thresholds is None:
+        return [-1] * num_layers
+    if isinstance(raw_thresholds, (int, float)):
+        return [int(raw_thresholds)] * num_layers
+    if isinstance(raw_thresholds, (list, tuple)):
+        if len(raw_thresholds) == 0:
+            return [-1] * num_layers
+        thresholds = [int(x) for x in raw_thresholds]
+        if len(thresholds) == 1:
+            return [thresholds[0]] * num_layers
+        if len(thresholds) < num_layers:
+            return thresholds + [thresholds[-1]] * (num_layers - len(thresholds))
+        return thresholds[:num_layers]
+    return [-1] * num_layers
+
 
 
 def quantize_model(args, criterion, data_loader, data_loader_test):
@@ -149,6 +165,16 @@ def quantize_model(args, criterion, data_loader, data_loader_test):
 
     # Skip quantization for first layer
     layer_quant = layers[1:]
+
+    if isinstance(args.bit_slice_thresholds, dict):
+        bit_slice_thresholds = [int(args.bit_slice_thresholds.get(name, -1)) for name in layers]
+    else:
+        bit_slice_thresholds = _normalize_bit_slice_thresholds(args.bit_slice_thresholds, len(layers))
+    threshold_index = 0
+    for name, module in model.named_modules():
+        if isinstance(module, macro.CIM):
+            module._cim_args.bit_slice_threshold = bit_slice_thresholds[threshold_index]
+            threshold_index += 1
 
     print("Evaluating baseline model...\n")
     baseline_accuracy = evaluate(model, args, criterion, data_loader_test, num_batches=1, print_freq=1)

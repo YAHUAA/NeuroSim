@@ -120,12 +120,13 @@ class CIMLinear(nn.modules.linear.Linear, macro.CIM, _utils.QuantMixin):
         if self._cim_args.write_network:
             # write conv dimensions to the Network.csv file
             filename = './NeuroSIM/NetWork_'+str(self._cim_args.model)+'.csv'
+            threshold = getattr(self._cim_args, "bit_slice_threshold", -1)
             with open(filename, 'a') as f:
                 # height, width, channels, k_height, k_width, out_channels, pool after?, stride
                 if len(input.shape) > 2: # for swin transformer
-                    f.write(f'{input.shape[1]},{input.shape[2]},{self.in_features},1,1,{self.out_features},0,1\n')
+                    f.write(f'{input.shape[1]},{input.shape[2]},{self.in_features},1,1,{self.out_features},0,1,{int(threshold)}\n')
                 else:
-                    f.write(f'1,1,{self.in_features},1,1,{self.out_features},0,1\n')
+                    f.write(f'1,1,{self.in_features},1,1,{self.out_features},0,1,{int(threshold)}\n')
             self._cim_args.write_network = False
 
         # the actual quantization happens in the next level of the class hierarchy

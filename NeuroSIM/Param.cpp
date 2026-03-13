@@ -62,6 +62,13 @@ Param::Param() {
 								// 2: cell.memCellType = Type::RRAM
 								// 3: cell.memCellType = Type::FeFET
 								// 4: cell.memCellType = Type::nvCap
+	defaultMemcellType = memcelltype;
+	analogMemcellType = 2;		// default analog array type: RRAM
+	digitalMemcellType = 1;		// default digital array type: SRAM
+	bitPlaneMappingMode = 0;	// 0: disabled, 1: per-plane mapping
+	activePlaneType = 0;		// 0: all, 1: analog, 2: digital
+	numPlaneShiftUnitsPerPE = 1;
+	planeShiftReuseMode = 0;	// 0: dedicated, 1: time-multiplexed
 	
 	accesstype = 1;         	// 1: cell.accessType = CMOS_access
 								// 2: cell.accessType = BJT_access
@@ -204,6 +211,10 @@ Param::Param() {
 
 	numRowSubArray = 128;               // # of rows in single subArray
 	numColSubArray = 128;               // # of columns in single subArray
+	analogNumRowSubArray = numRowSubArray;
+	analogNumColSubArray = numColSubArray;
+	digitalNumRowSubArray = numRowSubArray;
+	digitalNumColSubArray = numColSubArray;
 
 	// 230920 update
 
@@ -559,4 +570,3 @@ Param::Param() {
 	}
 	/***************************************** Initialization of parameters NO need to modify *****************************************/
 }
-

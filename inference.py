@@ -49,6 +49,7 @@ def parse_args():
     # set output_noise=-1 to load the output std from external csv
     # set mean with relative deviation and std with relative value
     parser.add_argument('--output_noise_file', type=str, default="", help='path and file to saved output std')
+    parser.add_argument('--bit_slice_thresholds', type=str, default="", help='per-layer bit-plane threshold(s). Example: 3 or [3,2,1]. Bits >= threshold map to digital; lower bits map to analog.')
 
     # TODO:
     # if do not run the device retention, set t=0, v=0
@@ -78,6 +79,18 @@ def parse_args():
     # Convert string lists to actual lists
     args.sub_array = ast.literal_eval(args.sub_array)
     args.v_list = ast.literal_eval(args.v_list)
+    if args.bit_slice_thresholds:
+        parsed_thresholds = ast.literal_eval(args.bit_slice_thresholds)
+        if isinstance(parsed_thresholds, (int, float)):
+            args.bit_slice_thresholds = int(parsed_thresholds)
+        elif isinstance(parsed_thresholds, (list, tuple)):
+            args.bit_slice_thresholds = [int(x) for x in parsed_thresholds]
+        elif isinstance(parsed_thresholds, dict):
+            args.bit_slice_thresholds = {str(k): int(v) for k, v in parsed_thresholds.items()}
+        else:
+            raise ValueError("bit_slice_thresholds must be an int, a list of ints, or a dict mapping layer name to int")
+    else:
+        args.bit_slice_thresholds = None
     return args
 
 

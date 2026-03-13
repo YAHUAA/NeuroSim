@@ -181,6 +181,10 @@
   - `bit_plane_priority[l][b]`：
     - 指定第 l 层第 b 位倾向映射到模拟阵列或数字阵列；
     - 例如 `analog`, `digital`, `auto`。
+  - `bit_slice_threshold[l]`：
+    - 逐层位编号阈值（位编号从 LSB=0 计）；
+    - `b >= bit_slice_threshold[l]` 的位平面映射到数字阵列；
+    - `b < bit_slice_threshold[l]` 的位平面映射到模拟阵列。
   - `max_subarrays_per_pe_for_plane`：
     - 限制单个 PE 内为某一 plane 分配的最大 subarray 数量，用于控制布局与路由复杂度。
 

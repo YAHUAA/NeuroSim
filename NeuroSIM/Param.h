@@ -39,11 +39,14 @@
 #ifndef PARAM_H_
 #define PARAM_H_
 
+#include <vector>
+
 class Param {
 public:
 	Param();
 
 	int operationmode, operationmodeBack, memcelltype, accesstype, transistortype, deviceroadmap;      		
+	int defaultMemcellType;
 	
 	double heightInFeatureSizeSRAM, widthInFeatureSizeSRAM, widthSRAMCellNMOS, widthSRAMCellPMOS, widthAccessCMOS, minSenseVoltage;
 	 
@@ -68,6 +71,15 @@ public:
 	int numlut, numColMuxed, numWriteColMuxed, levelOutput, avgWeightBit, numBitInput;
 	int numRowSubArray, numColSubArray;
 	int cellBit, synapseBit;
+	std::vector<int> bitSliceThresholdPerLayer;
+	int bitPlaneMappingMode;
+	int activePlaneType;
+	int numPlaneShiftUnitsPerPE;
+	int planeShiftReuseMode;
+	int analogMemcellType;
+	int digitalMemcellType;
+	int analogNumRowSubArray, analogNumColSubArray;
+	int digitalNumRowSubArray, digitalNumColSubArray;
 	int speedUpDegree;
 	
 	int XNORparallelMode, XNORsequentialMode, BNNparallelMode, BNNsequentialMode, conventionalParallel, conventionalSequential; 

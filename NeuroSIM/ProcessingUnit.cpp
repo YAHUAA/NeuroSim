@@ -52,6 +52,7 @@
 #include "AdderTree.h"
 #include "Bus.h"
 #include "DFF.h"
+#include "BitShifter.h"
 
 using namespace std;
 
@@ -246,6 +247,26 @@ vector<double> ProcessingUnitCalculateArea(SubArray *subArray, int numSubArrayRo
 	double area = 0;
 	
 	subArray->CalculateArea();
+	double planeShiftArea = 0;
+	if (param->bitPlaneMappingMode) {
+		int peRows = numSubArrayRow * param->numRowSubArray;
+		int peCols = numSubArrayCol * param->numColSubArray;
+		int planeSumBit = param->numBitInput + (int)ceil(log2((double)peRows + 1.0));
+		if (planeSumBit < 1) {
+			planeSumBit = 1;
+		}
+		int numUnit = peCols;
+		if (numUnit < 1) {
+			numUnit = 1;
+		}
+		BitShifter shifter(inputParameter, tech, cell);
+		shifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+		shifter.CalculateArea(NULL, subArray->width, NONE);
+		AdderTree shiftAdder(inputParameter, tech, cell);
+		shiftAdder.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+		shiftAdder.CalculateArea(NULL, subArray->width, NONE);
+		planeShiftArea = (shifter.area + shiftAdder.area) * param->numPlaneShiftUnitsPerPE;
+	}
 	if (NMpe) {
 		adderTreeNM->CalculateArea(NULL, subArray->width, NONE);
 		bufferInputNM->CalculateArea(numSubArrayRow*subArray->height, NULL, NONE);
@@ -255,14 +276,14 @@ vector<double> ProcessingUnitCalculateArea(SubArray *subArray, int numSubArrayRo
 		busOutputNM->CalculateArea(1, true);	
 
 		// 230920 update
-		area += subArray->area * (numSubArrayRow*numSubArrayCol) + adderTreeNM->area + bufferInputNM->area + bufferOutputNM->area;
+		area += subArray->area * (numSubArrayRow*numSubArrayCol) + adderTreeNM->area + bufferInputNM->area + bufferOutputNM->area + planeShiftArea;
 
 		*height = sqrt(area);
 		*width = area/(*height);
 		
 		areaResults.push_back(area);
 		areaResults.push_back(subArray->areaADC*(numSubArrayRow*numSubArrayCol));
-		areaResults.push_back(subArray->areaAccum*(numSubArrayRow*numSubArrayCol)+adderTreeNM->area);
+		areaResults.push_back(subArray->areaAccum*(numSubArrayRow*numSubArrayCol)+adderTreeNM->area + planeShiftArea);
 		areaResults.push_back(subArray->areaOther*(numSubArrayRow*numSubArrayCol)+ bufferInputNM->area + bufferOutputNM->area);
 		areaResults.push_back(subArray->areaArray*(numSubArrayRow*numSubArrayCol));
 	} else {
@@ -274,14 +295,14 @@ vector<double> ProcessingUnitCalculateArea(SubArray *subArray, int numSubArrayRo
 		busOutputCM->CalculateArea(1, true);
 
 		// 230920 update	
-		area += subArray->area  * (numSubArrayRow*numSubArrayCol) + adderTreeCM->area + bufferInputCM->area + bufferOutputCM->area;
+		area += subArray->area  * (numSubArrayRow*numSubArrayCol) + adderTreeCM->area + bufferInputCM->area + bufferOutputCM->area + planeShiftArea;
 		
 		*height = sqrt(area);
 		*width = area/(*height);
 		
 		areaResults.push_back(area);
 		areaResults.push_back(subArray->areaADC*(numSubArrayRow*numSubArrayCol));
-		areaResults.push_back(subArray->areaAccum*(numSubArrayRow*numSubArrayCol)+adderTreeCM->area);
+		areaResults.push_back(subArray->areaAccum*(numSubArrayRow*numSubArrayCol)+adderTreeCM->area + planeShiftArea);
 		areaResults.push_back(subArray->areaOther*(numSubArrayRow*numSubArrayCol)+ bufferInputCM->area + bufferOutputCM->area);
 		areaResults.push_back(subArray->areaArray*(numSubArrayRow*numSubArrayCol));
 	}
@@ -754,8 +775,6 @@ vector<double> GetColumnResistance(const vector<double> &input, const vector<vec
 	return resistance;
 	resistance.clear();
 } 
-
-
 
 
 
