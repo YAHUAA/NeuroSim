@@ -64,6 +64,9 @@ extern Param *param;
 double globalBusWidth = 0;
 int numBufferCore = 0;				  
 
+/* Forward declaration for helper defined later in this file */
+vector<vector<double> > LoadInWeightPlaneData(const string &weightfile, int planeIndex, int numRowPerSynapse, double maxConductance, double minConductance);
+
 /*** Circuit Modules ***/
 Buffer *globalBuffer;
 HTree *GhTree;
@@ -74,6 +77,10 @@ Sigmoid *Gsigmoid;
 BitShifter *GreLu;
 MaxPooling *maxPool;
 
+// Debug flag: print Chip-level accumulation breakdown only once
+static bool g_debugChipAccumPrinted = false;
+// 当前是否处于时钟计算阶段（供 EstimatePlaneShiftAdd 等静态函数访问）
+static bool g_CalculateclkFreq = false;
 static bool IsPlaneAnalog(int layer, int planeIndex) {
 	int synapseBit = param->synapseBit;
 	if (synapseBit <= 0) {
@@ -158,18 +165,30 @@ static void EstimatePlaneShiftAdd(const InputParameter& inputParameter, const Te
 		numUnit = 1;
 	}
 
+	if (!g_CalculateclkFreq) {
+		cout << "[DEBUG] EstimatePlaneShiftAdd params: weightMatrixRow=" << weightMatrixRow << ", weightMatrixCol=" << weightMatrixCol
+		     << ", numInVector=" << numInVector << ", planeSumBit=" << planeSumBit << ", numRead=" << numRead << ", numUnit=" << numUnit
+		     << ", BitShifter.numDff=" << (planeSumBit * numUnit) << endl;
+	}
+
 	BitShifter shifter(inputParameter, tech, cell);
 	shifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+	shifter.CalculateArea(0, 1e-3, NONE);  // 必须调用以初始化 DFF 的电容值，否则 CalculatePower 会使用未初始化数据
 	shifter.CalculateLatency(numRead);
 	shifter.CalculatePower(numRead);
 
 	AdderTree adderTree(inputParameter, tech, cell);
 	adderTree.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+	adderTree.CalculateArea(0, 1e-3, NONE);  // 必须调用以初始化 Adder 的电容值（需提供 width 或 height，否则会 exit）
 	adderTree.CalculateLatency(numRead, numUnit, 0);
 	adderTree.CalculatePower(numRead, numUnit);
 
 	*latency = MAX(shifter.readLatency, adderTree.readLatency);
 	*energy = shifter.readDynamicEnergy + adderTree.readDynamicEnergy;
+	if(!g_CalculateclkFreq){
+		cout << "[DEBUG] EstimatePlaneShiftAdd: shifter.readLatency: " << shifter.readLatency*1e9 << "ns, adderTree.readLatency: " << adderTree.readLatency*1e9 << "ns, latency: " << *latency*1e9 << "ns" << endl;
+		cout << "[DEBUG] EstimatePlaneShiftAdd: shifter.readDynamicEnergy: " << shifter.readDynamicEnergy*1e12 << "pJ, adderTree.readDynamicEnergy: " << adderTree.readDynamicEnergy*1e12 << "pJ, energy: " << *energy*1e12 << "pJ" << endl;
+	}
 }
 
 
@@ -909,6 +928,11 @@ static void ChipCalculatePerformanceWithMemory(InputParameter& inputParameter, T
 				*coreEnergyADC += tileEnergyADC;
 				*coreEnergyAccum += tileEnergyAccum;
 				*coreEnergyOther += tileEnergyOther;
+
+				// Optional: first few tiles debug print
+				if (!CalculateclkFreq && !g_debugChipAccumPrinted && i == 0 && j < 3) {
+					cout << "[Debug] Layer " << l+1 << " Tile(" << i << "," << j << ") tileEnergyAccum = " << tileEnergyAccum << " J" << endl;
+				}
 			}
 		}
 		if(!CalculateclkFreq){
@@ -954,8 +978,11 @@ static void ChipCalculatePerformanceWithMemory(InputParameter& inputParameter, T
 				*readLatency += Gaccumulation->readLatency;
 				*coreLatencyAccum += Gaccumulation->readLatency;
 				}
-
 				*coreEnergyAccum += Gaccumulation->readDynamicEnergy;
+
+				if (!CalculateclkFreq && !g_debugChipAccumPrinted) {
+					cout << "[Debug] Layer " << l+1 << " Global Gaccumulation energy = " << Gaccumulation->readDynamicEnergy << " J" << endl;
+				}
 			}
 		}
 	} else {   // novel mapping
@@ -1060,7 +1087,7 @@ static void ChipCalculatePerformanceWithMemory(InputParameter& inputParameter, T
 			double numOutputperTile = ceil(numOutput/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
 			// pooling layers is conv + pooling + activation
 			if (followedByMaxPool) {
-				maxPool->CalculateLatency(numOutputperTile);
+				maxPool->CalculateLatency(1e20, maxPool->capLoad,numOutputperTile);
 				maxPool->CalculatePower(numOutputperTile);
 				if (!param->sync_data_transfer) {
 				*readLatency += maxPool->readLatency;
@@ -1072,14 +1099,54 @@ static void ChipCalculatePerformanceWithMemory(InputParameter& inputParameter, T
 		}
 	}
 
+	// One-shot summary for Chip-level per-layer accumulation energy
+	if (!CalculateclkFreq && !g_debugChipAccumPrinted) {
+		cout << "===== Chip Accumulation Energy Breakdown (per-layer summary) =====" << endl;
+		cout << "  Layer " << l+1 << " coreEnergyAccum (layer) : " << *coreEnergyAccum << " J" << endl;
+		cout << "===================================================================" << endl;
+		g_debugChipAccumPrinted = true;
+	}
+
 	if (!param->pipeline) {
 		if (includePostOps) {
 			if (param->globalBusType) {
-				GhTree->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
-				GhTree->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+				GhTree->CalculateLatency(0,0,numTileEachLayer[0][l],numTileEachLayer[1][l],  NMTileheight, NMTilewidth, numInVector);
+				GhTree->CalculatePower(0,0,numTileEachLayer[0][l],numTileEachLayer[1][l], NMTileheight, NMTilewidth, numInVector*param->numBitInput, numInVector);
 			} else {
-				GBus->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
-				GBus->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+				/* 
+				 * Global XYBus: assume tiles of this layer are placed as evenly as possible
+				 * on a 2D grid. Use a near-square layout so that X/Y 方向的总线长度接近均衡。
+				 */
+				int tileCountLayer = (int)(numTileEachLayer[0][l] * numTileEachLayer[1][l]);
+				if (tileCountLayer < 1) {
+					tileCountLayer = 1;
+				}
+				int busRows = (int)ceil(sqrt((double)tileCountLayer));
+				int busCols = (int)ceil((double)tileCountLayer / (double)busRows);
+
+				int x_end = busCols - 1;   // 最右侧列索引
+				int y_init = 0;           // 从第 0 行开始
+
+				// 取 CM/NM 中较大的 tile 尺寸，做一个保守估计
+				double unitHeightBus = max(CMTileheight, NMTileheight);
+				double unitWidthBus  = max(CMTilewidth,  NMTilewidth);
+
+				// 这一层总输出神经元数
+				double numOutput = numInVector * netStructure[l][5];
+				double numOutputperTile = ceil(numOutput / (numTileEachLayer[0][l]*numTileEachLayer[1][l]));
+				// 假设每个输出用 param->numBitInput bit 表示（或者你有独立的 activation bit 参数可以替换）
+				double bitsPerOutput = param->numBitInput;
+				// 输入方向：从 tile 到 global buffer
+				double numBitInputTotal  = numOutputperTile * bitsPerOutput;
+				double numReadInput      = numBitInputTotal / GBus->busWidth;
+				// 输出方向：可以先近似为同样规模的数据搬运
+				double numBitOutputTotal = numBitInputTotal;
+				double numReadOutput     = numBitOutputTotal / GBus->busWidth;
+				double numBitInput  = numBitInputTotal;
+				double numBitOutput = numBitOutputTotal;
+
+				GBus->CalculateLatency(x_end, y_init, unitHeightBus, unitWidthBus, numReadInput, numReadOutput);
+				GBus->CalculatePower(x_end, y_init, unitHeightBus, unitWidthBus, numBitInput, numBitOutput);
 			}
 
 			*bufferLatency += globalBuffer->readLatency + globalBuffer->writeLatency;
@@ -1111,7 +1178,7 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 						double desiredPESizeCM, double CMTileheight, double CMTilewidth, double NMTileheight, double NMTilewidth,
 						double *readLatency, double *readDynamicEnergy, double *leakage, double *leakageSRAMInUse, double *bufferLatency, double *bufferDynamicEnergy, double *icLatency, double *icDynamicEnergy, 
 						double *coreLatencyADC, double *coreLatencyAccum, double *coreLatencyOther, double *coreEnergyADC, double *coreEnergyAccum, double *coreEnergyOther, bool CalculateclkFreq, double *clkPeriod) {
-	
+	g_CalculateclkFreq = CalculateclkFreq;
 	int numRowPerSynapse, numColPerSynapse;
 	numRowPerSynapse = param->numRowPerSynapse;
 	numColPerSynapse = param->numColPerSynapse;
@@ -1190,6 +1257,7 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 			continue;
 		}
 		planeCount++;
+		param->currentPlaneIndex = b;	// 供 PE 级 PlaneShiftAdd 使用
 		vector<vector<double> > planeMemory = LoadInWeightPlaneData(newweightfile, b, numRowPerSynapse, param->maxConductance, param->minConductance);
 
 		double planeReadLatency = 0;
@@ -1254,30 +1322,51 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 	}
 
 	int numInVector = (netStructure[l][0]-netStructure[l][3]+1)/netStructure[l][7]*(netStructure[l][1]-netStructure[l][4]+1)/netStructure[l][7];
-	double planeShiftLatency = 0;
-	double planeShiftEnergy = 0;
-	EstimatePlaneShiftAdd(inputParameter, tech, cell, weightMatrixRow, weightMatrixCol, numInVector, &planeShiftLatency, &planeShiftEnergy);
-
-	int reuseFactor = 1;
-	if (param->planeShiftReuseMode != 0 && param->numPlaneShiftUnitsPerPE > 0) {
-		reuseFactor = (int)ceil((double)planeCount/(double)param->numPlaneShiftUnitsPerPE);
-	}
-	double shiftLatency = planeShiftLatency * reuseFactor;
-	double shiftEnergy = planeShiftEnergy * planeCount;
-
-	*readLatency = maxReadLatency + shiftLatency;
+	// PlaneShiftAdd 已在 PE 级执行，不再在 Chip 层重复累加
+	*readLatency = maxReadLatency;
 	*bufferLatency = maxBufferLatency;
 	*icLatency = maxIcLatency;
 	*coreLatencyADC = maxCoreLatencyADC;
-	*coreLatencyAccum = maxCoreLatencyAccum + shiftLatency;
+	//DEBUG
+	if(!CalculateclkFreq){
+	cout << "maxCoreLatencyAccum: " << maxCoreLatencyAccum*1e9 << "ns" << endl;
+	}
+	*coreLatencyAccum = maxCoreLatencyAccum;
 	*coreLatencyOther = maxCoreLatencyOther;
 
-	*readDynamicEnergy = totalReadDynamicEnergy + shiftEnergy;
+	*readDynamicEnergy = totalReadDynamicEnergy;
 	*bufferDynamicEnergy = totalBufferDynamicEnergy;
 	*icDynamicEnergy = totalIcDynamicEnergy;
 	*coreEnergyADC = totalCoreEnergyADC;
-	*coreEnergyAccum = totalCoreEnergyAccum + shiftEnergy;
+	// DEBUG
+	if(!CalculateclkFreq){
+		cout << "totalCoreEnergyAccum: " << totalCoreEnergyAccum*1e12 << "pJ" << endl;
+	}
+	*coreEnergyAccum = totalCoreEnergyAccum;
 	*coreEnergyOther = totalCoreEnergyOther;
+
+	if (!CalculateclkFreq && !g_debugChipAccumPrinted) {
+		cout << "===== Chip Bit-Plane Accumulation Breakdown (first layer) =====" << endl;
+		cout << "  from planes (totalCoreEnergyAccum, 含 PE 级 PlaneShiftAdd): " << totalCoreEnergyAccum << " J" << endl;
+		cout << "  coreEnergyAccum (total): " << (*coreEnergyAccum) << " J" << endl;
+		cout << "===============================================================" << endl;
+		// Identify source of 10^197: print energy breakdown when any component is abnormally large (>1e50 J or inf/nan)
+		bool abnormal = (totalReadDynamicEnergy > 1e50 || totalCoreEnergyADC > 1e50 || totalCoreEnergyOther > 1e50 ||
+			totalBufferDynamicEnergy > 1e50 || totalIcDynamicEnergy > 1e50 || totalCoreEnergyAccum > 1e50 ||
+			!isfinite(totalReadDynamicEnergy) || !isfinite(totalCoreEnergyADC));
+		if (abnormal) {
+			cout << "===== [ABNORMAL] Energy source (first plane-type, >1e-5 J) =====" << endl;
+			cout << "  totalReadDynamicEnergy: " << totalReadDynamicEnergy << " J (" << totalReadDynamicEnergy*1e12 << " pJ)" << endl;
+			cout << "  totalCoreEnergyADC: " << totalCoreEnergyADC << " J" << endl;
+			cout << "  totalCoreEnergyAccum: " << totalCoreEnergyAccum << " J" << endl;
+			cout << "  totalCoreEnergyOther: " << totalCoreEnergyOther << " J" << endl;
+			cout << "  totalBufferDynamicEnergy: " << totalBufferDynamicEnergy << " J" << endl;
+			cout << "  totalIcDynamicEnergy: " << totalIcDynamicEnergy << " J" << endl;
+			cout << "  (PlaneShiftAdd 已计入 totalCoreEnergyAccum)" << endl;
+			cout << "===============================================================" << endl;
+		}
+		g_debugChipAccumPrinted = true;
+	}
 
 	if (!CalculateclkFreq) {
 		if (param->chipActivation) {
@@ -1304,7 +1393,7 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 			double numOutput = numInVector*netStructure[l][5];
 			double numOutputperTile = ceil(numOutput/(numTileEachLayer[0][l]*numTileEachLayer[1][l]));
 			if (followedByMaxPool) {
-				maxPool->CalculateLatency(numOutputperTile);
+				maxPool->CalculateLatency(1e20, maxPool->capLoad, numOutputperTile);
 				maxPool->CalculatePower(numOutputperTile);
 				if (!param->sync_data_transfer) {
 				*readLatency += maxPool->readLatency;
@@ -1318,11 +1407,37 @@ double ChipCalculatePerformance(InputParameter& inputParameter, Technology& tech
 
 	if (!param->pipeline) {
 		if (param->globalBusType) {
-			GhTree->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
-			GhTree->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+			GhTree->CalculateLatency(0,0,numTileEachLayer[0][l],numTileEachLayer[1][l], NMTileheight, NMTilewidth, numInVector);
+			GhTree->CalculatePower(0,0,numTileEachLayer[0][l],numTileEachLayer[1][l], NMTileheight, NMTilewidth, numInVector*param->numBitInput, numInVector);
 		} else {
-			GBus->CalculateLatency(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
-			GBus->CalculatePower(numTileEachLayer[0][l]*numTileEachLayer[1][l], CMTileheight, CMTilewidth, NMTileheight, NMTilewidth, (tileLocaEachLayer[0][l]==1)? true:false, (tileLocaEachLayer[1][l]==1)? true:false);
+			/* 与上方 includePostOps 分支一致：假设本层 tile 在 2D 上尽量均匀排布，
+			 * 用接近平方的网格估算 X/Y 方向的总线长度和读写次数。
+			 */
+			int tileCountLayer = (int)(numTileEachLayer[0][l] * numTileEachLayer[1][l]);
+			if (tileCountLayer < 1) {
+				tileCountLayer = 1;
+			}
+			int busRows = (int)ceil(sqrt((double)tileCountLayer));
+			int busCols = (int)ceil((double)tileCountLayer / (double)busRows);
+
+			int x_end = busCols - 1;
+			int y_init = 0;
+
+			double unitHeightBus = max(CMTileheight, NMTileheight);
+			double unitWidthBus  = max(CMTilewidth,  NMTilewidth);
+
+			double numOutput = numInVector * netStructure[l][5];
+			double numOutputperTile = ceil(numOutput / (numTileEachLayer[0][l]*numTileEachLayer[1][l]));
+			double bitsPerOutput = param->numBitInput;
+			double numBitInputTotal  = numOutputperTile * bitsPerOutput;
+			double numReadInput      = numBitInputTotal / GBus->busWidth;
+			double numBitOutputTotal = numBitInputTotal;
+			double numReadOutput     = numBitOutputTotal / GBus->busWidth;
+			double numBitInput  = numBitInputTotal;
+			double numBitOutput = numBitOutputTotal;
+
+			GBus->CalculateLatency(x_end, y_init, unitHeightBus, unitWidthBus, numReadInput, numReadOutput);
+			GBus->CalculatePower(x_end, y_init, unitHeightBus, unitWidthBus, numBitInput, numBitOutput);
 		}
 
 		*bufferLatency += globalBuffer->readLatency + globalBuffer->writeLatency;

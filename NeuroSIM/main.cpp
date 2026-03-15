@@ -727,6 +727,7 @@ int main(int argc, char * argv[]) {
     int previousNumRowSubArray = param->numRowSubArray;
     int previousNumColSubArray = param->numColSubArray;
     param->numRowSubArray = atoi(argv[4]);             // number row of subarray
+    param->numColSubArray = atoi(argv[4]);             // number column of subarray
     param->numRowParallel = atoi(argv[5]);             // number of enabled rows of subarray (partial parallel mode)
     if (param->analogNumRowSubArray == previousNumRowSubArray) {
         param->analogNumRowSubArray = param->numRowSubArray;
@@ -857,11 +858,8 @@ int main(int argc, char * argv[]) {
     param->numColMuxed = param->numColPerSynapse;
     }
 
-    int originalBitPlaneMappingMode = param->bitPlaneMappingMode;
-    param->bitPlaneMappingMode = originalBitPlaneMappingMode;
-    if (param->bitPlaneMappingMode) {
-        param->bitPlaneMappingMode = 0;
-    }
+    /* bitPlaneMappingMode: keep Param value. Do NOT force to 0 here, otherwise
+     * the Analog/Digital PPA summary block at the end never runs. */
 
     double maxPESizeNM, maxTileSizeCM, numPENM;
     vector<int> markNM;
@@ -1036,22 +1034,103 @@ int main(int argc, char * argv[]) {
     cout << "-------------------------------------- Hardware Performance --------------------------------------" <<  endl;  
     if (! param->pipeline) {
         // layer-by-layer process
-        // show the detailed hardware performance for each layer
+        int originalMemcellType = param->memcelltype;
+        int originalNumRowSubArray = param->numRowSubArray;
+        int originalNumColSubArray = param->numColSubArray;
+        int originalNumColMuxed = param->numColMuxed;
+        int originalActivePlaneType = param->activePlaneType;
+        if (param->bitPlaneMappingMode) {
+            param->numColPerSynapse = 1;
+        }
         for (int i=0; i<netStructure.size(); i++) {
             cout << "-------------------- Estimation of Layer " << i+1 << " ----------------------" << endl;
-            // Anni update: add &tileLeakageSRAMInUse
-            ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
-                        netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
-                        numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
-                        &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
-                        &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
-            if (param->synchronous) {
-                layerReadLatency *= clkPeriod;
-                layerbufferLatency *= clkPeriod;
-                layericLatency *= clkPeriod;
-                coreLatencyADC *= clkPeriod;
-                coreLatencyAccum *= clkPeriod;
-                coreLatencyOther *= clkPeriod;
+            if (param->bitPlaneMappingMode) {
+                // Analog planes
+                param->activePlaneType = 1;
+                param->numColMuxed = originalNumColMuxed;
+                ApplyArrayType(false);
+                ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+                            netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
+                            numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+                            &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
+                            &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+                double analogReadLatency = layerReadLatency;
+                double analogReadDynamicEnergy = layerReadDynamicEnergy;
+                double analogBufferLatency = layerbufferLatency;
+                double analogBufferDynamicEnergy = layerbufferDynamicEnergy;
+                double analogIcLatency = layericLatency;
+                double analogIcDynamicEnergy = layericDynamicEnergy;
+                double analogCoreLatencyADC = coreLatencyADC;
+                double analogCoreLatencyAccum = coreLatencyAccum;
+                double analogCoreLatencyOther = coreLatencyOther;
+                double analogCoreEnergyADC = coreEnergyADC;
+                double analogCoreEnergyAccum = coreEnergyAccum;
+                double analogCoreEnergyOther = coreEnergyOther;
+                // Digital planes
+                param->activePlaneType = 2;
+                param->numColMuxed = originalNumColMuxed;
+                ApplyArrayType(true);
+                ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+                            netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
+                            numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+                            &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
+                            &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+                double digitalReadLatency = layerReadLatency;
+                double digitalReadDynamicEnergy = layerReadDynamicEnergy;
+                double digitalCoreLatencyADC = coreLatencyADC;
+                double digitalCoreLatencyAccum = coreLatencyAccum;
+                double digitalCoreLatencyOther = coreLatencyOther;
+                double digitalCoreEnergyADC = coreEnergyADC;
+                double digitalCoreEnergyAccum = coreEnergyAccum;
+                double digitalCoreEnergyOther = coreEnergyOther;
+                double digitalBufferDynamicEnergy = layerbufferDynamicEnergy;
+                double digitalIcDynamicEnergy = layericDynamicEnergy;
+                // Combined
+                layerReadLatency = MAX(analogReadLatency, digitalReadLatency);
+                layerReadDynamicEnergy = analogReadDynamicEnergy + digitalReadDynamicEnergy;
+                layerbufferLatency = MAX(analogBufferLatency, layerbufferLatency);
+                layerbufferDynamicEnergy = analogBufferDynamicEnergy + layerbufferDynamicEnergy;
+                layericLatency = MAX(analogIcLatency, layericLatency);
+                layericDynamicEnergy = analogIcDynamicEnergy + layericDynamicEnergy;
+                coreLatencyADC = MAX(analogCoreLatencyADC, digitalCoreLatencyADC);
+                coreLatencyAccum = MAX(analogCoreLatencyAccum, digitalCoreLatencyAccum);
+                coreLatencyOther = MAX(analogCoreLatencyOther, digitalCoreLatencyOther);
+                coreEnergyADC = analogCoreEnergyADC + digitalCoreEnergyADC;
+                coreEnergyAccum = analogCoreEnergyAccum + digitalCoreEnergyAccum;
+                coreEnergyOther = analogCoreEnergyOther + digitalCoreEnergyOther;
+                if (param->synchronous) {
+                    layerReadLatency *= clkPeriod;
+                    layerbufferLatency *= clkPeriod;
+                    layericLatency *= clkPeriod;
+                    coreLatencyADC *= clkPeriod;
+                    coreLatencyAccum *= clkPeriod;
+                    coreLatencyOther *= clkPeriod;
+                }
+                cout << "layer" << i+1 << " Analog   readLatency: " << analogReadLatency*(param->synchronous?clkPeriod:1)*1e9 << "ns, readDynamicEnergy: " << analogReadDynamicEnergy*1e12 << "pJ" << endl;
+                if (i == 0) {
+                    cout << "  [Energy breakdown Analog] coreADC: " << analogCoreEnergyADC*1e12 << "pJ, coreAccum: " << analogCoreEnergyAccum*1e12 << "pJ, coreOther: " << analogCoreEnergyOther*1e12 << "pJ, buffer: " << analogBufferDynamicEnergy*1e12 << "pJ, ic: " << analogIcDynamicEnergy*1e12 << "pJ" << endl;
+                }
+                cout << "layer" << i+1 << " Digital  readLatency: " << digitalReadLatency*(param->synchronous?clkPeriod:1)*1e9 << "ns, readDynamicEnergy: " << digitalReadDynamicEnergy*1e12 << "pJ" << endl;
+                if (i == 0) {
+                    cout << "  [Energy breakdown Digital] coreADC: " << digitalCoreEnergyADC*1e12 << "pJ, coreAccum: " << digitalCoreEnergyAccum*1e12 << "pJ, coreOther: " << digitalCoreEnergyOther*1e12 << "pJ, buffer: " << digitalBufferDynamicEnergy*1e12 << "pJ, ic: " << digitalIcDynamicEnergy*1e12 << "pJ" << endl;
+                }
+                cout << "layer" << i+1 << " Combined readLatency: " << layerReadLatency*1e9 << "ns, readDynamicEnergy: " << layerReadDynamicEnergy*1e12 << "pJ" << endl;
+            } else {
+                ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+                            netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
+                            numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+                            &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
+                            &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+                if (param->synchronous) {
+                    layerReadLatency *= clkPeriod;
+                    layerbufferLatency *= clkPeriod;
+                    layericLatency *= clkPeriod;
+                    coreLatencyADC *= clkPeriod;
+                    coreLatencyAccum *= clkPeriod;
+                    coreLatencyOther *= clkPeriod;
+                }
+                cout << "layer" << i+1 << "'s readLatency is: " << layerReadLatency*1e9 << "ns" << endl;
+                cout << "layer" << i+1 << "'s readDynamicEnergy is: " << layerReadDynamicEnergy*1e12 << "pJ" << endl;
             }
             
             double numTileOtherLayer = 0;
@@ -1061,18 +1140,14 @@ int main(int argc, char * argv[]) {
                     numTileOtherLayer += numTileEachLayer[0][j] * numTileEachLayer[1][j];
                 }
             }
-            // Anni update: other layer tiles and partial this layer tiles are in leakage
             layerLeakageEnergy = (numTileOtherLayer * tileLeakage + numTileEachLayer[0][i] * numTileEachLayer[1][i] * tileLeakageSRAMInUse) * layerReadLatency;
             
-            cout << "layer" << i+1 << "'s readLatency is: " << layerReadLatency*1e9 << "ns" << endl;
-            cout << "layer" << i+1 << "'s readDynamicEnergy is: " << layerReadDynamicEnergy*1e12 << "pJ" << endl;
             cout << "layer" << i+1 << "'s leakagePower is: " << numTileEachLayer[0][i] * numTileEachLayer[1][i] * tileLeakage*1e6 << "uW" << endl;
             cout << "layer" << i+1 << "'s leakageEnergy is: " << layerLeakageEnergy*1e12 << "pJ" << endl;
             cout << "layer" << i+1 << "'s buffer latency is: " << layerbufferLatency*1e9 << "ns" << endl;
             cout << "layer" << i+1 << "'s buffer readDynamicEnergy is: " << layerbufferDynamicEnergy*1e12 << "pJ" << endl;
             cout << "layer" << i+1 << "'s ic latency is: " << layericLatency*1e9 << "ns" << endl;
             cout << "layer" << i+1 << "'s ic readDynamicEnergy is: " << layericDynamicEnergy*1e12 << "pJ" << endl;
-            
             
             cout << endl;
             cout << "************************ Breakdown of Latency and Dynamic Energy *************************" << endl;
@@ -1103,10 +1178,24 @@ int main(int argc, char * argv[]) {
             chipEnergyAccum += coreEnergyAccum;
             chipEnergyOther += coreEnergyOther;
         }
+        if (param->bitPlaneMappingMode) {
+            param->memcelltype = originalMemcellType;
+            param->numRowSubArray = originalNumRowSubArray;
+            param->numColSubArray = originalNumColSubArray;
+            param->numColMuxed = originalNumColMuxed;
+            param->activePlaneType = originalActivePlaneType;
+        }
     } else {
         // pipeline system
-        // firstly define system clock
         double systemClock = 0;
+        int originalMemcellType = param->memcelltype;
+        int originalNumRowSubArray = param->numRowSubArray;
+        int originalNumColSubArray = param->numColSubArray;
+        int originalNumColMuxed = param->numColMuxed;
+        int originalActivePlaneType = param->activePlaneType;
+        if (param->bitPlaneMappingMode) {
+            param->numColPerSynapse = 1;
+        }
         
         vector<double> readLatencyPerLayer;
         vector<double> readDynamicEnergyPerLayer;
@@ -1124,12 +1213,57 @@ int main(int argc, char * argv[]) {
         vector<double> coreEnergyOtherPerLayer;
         
         for (int i=0; i<netStructure.size(); i++) {
-            // Anni update: add &tileLeakageSRAMInUse
-            ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
-                        netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
-                        numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
-                        &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
-                        &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+            double analogReadLatency = 0, analogReadDynamicEnergy = 0, digitalReadLatency = 0, digitalReadDynamicEnergy = 0;
+            if (param->bitPlaneMappingMode) {
+                param->activePlaneType = 1;
+                param->numColMuxed = originalNumColMuxed;
+                ApplyArrayType(false);
+                ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+                            netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
+                            numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+                            &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
+                            &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+                analogReadLatency = layerReadLatency;
+                analogReadDynamicEnergy = layerReadDynamicEnergy;
+                double analogBufferLatency = layerbufferLatency;
+                double analogBufferDynamicEnergy = layerbufferDynamicEnergy;
+                double analogIcLatency = layericLatency;
+                double analogIcDynamicEnergy = layericDynamicEnergy;
+                double analogCoreLatencyADC = coreLatencyADC;
+                double analogCoreLatencyAccum = coreLatencyAccum;
+                double analogCoreLatencyOther = coreLatencyOther;
+                double analogCoreEnergyADC = coreEnergyADC;
+                double analogCoreEnergyAccum = coreEnergyAccum;
+                double analogCoreEnergyOther = coreEnergyOther;
+                param->activePlaneType = 2;
+                param->numColMuxed = originalNumColMuxed;
+                ApplyArrayType(true);
+                ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+                            netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
+                            numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+                            &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
+                            &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+                digitalReadLatency = layerReadLatency;
+                digitalReadDynamicEnergy = layerReadDynamicEnergy;
+                layerReadLatency = MAX(analogReadLatency, layerReadLatency);
+                layerReadDynamicEnergy = analogReadDynamicEnergy + layerReadDynamicEnergy;
+                layerbufferLatency = MAX(analogBufferLatency, layerbufferLatency);
+                layerbufferDynamicEnergy = analogBufferDynamicEnergy + layerbufferDynamicEnergy;
+                layericLatency = MAX(analogIcLatency, layericLatency);
+                layericDynamicEnergy = analogIcDynamicEnergy + layericDynamicEnergy;
+                coreLatencyADC = MAX(analogCoreLatencyADC, coreLatencyADC);
+                coreLatencyAccum = MAX(analogCoreLatencyAccum, coreLatencyAccum);
+                coreLatencyOther = MAX(analogCoreLatencyOther, coreLatencyOther);
+                coreEnergyADC = analogCoreEnergyADC + coreEnergyADC;
+                coreEnergyAccum = analogCoreEnergyAccum + coreEnergyAccum;
+                coreEnergyOther = analogCoreEnergyOther + coreEnergyOther;
+            } else {
+                ChipCalculatePerformance(inputParameter, tech, cell, i, argv[2*i+6], argv[2*i+6], argv[2*i+7], netStructure[i][6],
+                            netStructure, markNM, numTileEachLayer, utilizationEachLayer, speedUpEachLayer, tileLocaEachLayer,
+                            numPENM, desiredPESizeNM, desiredTileSizeCM, desiredPESizeCM, CMTileheight, CMTilewidth, NMTileheight, NMTilewidth,
+                            &layerReadLatency, &layerReadDynamicEnergy, &tileLeakage, &tileLeakageSRAMInUse, &layerbufferLatency, &layerbufferDynamicEnergy, &layericLatency, &layericDynamicEnergy,
+                            &coreLatencyADC, &coreLatencyAccum, &coreLatencyOther, &coreEnergyADC, &coreEnergyAccum, &coreEnergyOther, false, &layerclkPeriod);
+            }
             if (param->synchronous) {
                 layerReadLatency *= clkPeriod;
                 layerbufferLatency *= clkPeriod;
@@ -1137,13 +1271,17 @@ int main(int argc, char * argv[]) {
                 coreLatencyADC *= clkPeriod;
                 coreLatencyAccum *= clkPeriod;
                 coreLatencyOther *= clkPeriod;
-            }           
+            }
+            if (param->bitPlaneMappingMode) {
+                cout << "layer" << i+1 << " Analog   readLatency: " << analogReadLatency*(param->synchronous?clkPeriod:1)*1e9 << "ns, readDynamicEnergy: " << analogReadDynamicEnergy*1e12 << "pJ" << endl;
+                cout << "layer" << i+1 << " Digital  readLatency: " << digitalReadLatency*(param->synchronous?clkPeriod:1)*1e9 << "ns, readDynamicEnergy: " << digitalReadDynamicEnergy*1e12 << "pJ" << endl;
+                cout << "layer" << i+1 << " Combined readLatency: " << layerReadLatency*1e9 << "ns, readDynamicEnergy: " << layerReadDynamicEnergy*1e12 << "pJ" << endl;
+            }
             
             systemClock = MAX(systemClock, layerReadLatency);
             
             readLatencyPerLayer.push_back(layerReadLatency);
             readDynamicEnergyPerLayer.push_back(layerReadDynamicEnergy);
-            // Anni update: average leakage power considering read latency
             leakagePowerPerLayer.push_back(numTileEachLayer[0][i] * numTileEachLayer[1][i] * (tileLeakage * (systemClock-readLatencyPerLayer[i]) + tileLeakageSRAMInUse * readLatencyPerLayer[i]) / systemClock);
             bufferLatencyPerLayer.push_back(layerbufferLatency);
             bufferEnergyPerLayer.push_back(layerbufferDynamicEnergy);
@@ -1156,10 +1294,7 @@ int main(int argc, char * argv[]) {
             coreEnergyAccumPerLayer.push_back(coreEnergyAccum);
             coreLatencyOtherPerLayer.push_back(coreLatencyOther);
             coreEnergyOtherPerLayer.push_back(coreEnergyOther);
-        }
-        
-        for (int i=0; i<netStructure.size(); i++) {
-            
+
             cout << "-------------------- Estimation of Layer " << i+1 << " ----------------------" << endl;
 
             cout << "layer" << i+1 << "'s readLatency is: " << readLatencyPerLayer[i]*1e9 << "ns" << endl;
@@ -1202,6 +1337,58 @@ int main(int argc, char * argv[]) {
             chipEnergyAccum += coreEnergyAccumPerLayer[i];
             chipEnergyOther += coreEnergyOtherPerLayer[i];
         }
+        if (param->bitPlaneMappingMode) {
+            param->memcelltype = originalMemcellType;
+            param->numRowSubArray = originalNumRowSubArray;
+            param->numColSubArray = originalNumColSubArray;
+            param->numColMuxed = originalNumColMuxed;
+            param->activePlaneType = originalActivePlaneType;
+        }
+        
+        // for (int i=0; i<netStructure.size(); i++) {
+            
+        //     cout << "-------------------- Estimation of Layer " << i+1 << " ----------------------" << endl;
+
+        //     cout << "layer" << i+1 << "'s readLatency is: " << readLatencyPerLayer[i]*1e9 << "ns" << endl;
+        //     cout << "layer" << i+1 << "'s readDynamicEnergy is: " << readDynamicEnergyPerLayer[i]*1e12 << "pJ" << endl;
+        //     cout << "layer" << i+1 << "'s leakagePower is: " << leakagePowerPerLayer[i]*1e6 << "uW" << endl;
+        //     // Anni update: average leakage power considering read latency
+        //     cout << "layer" << i+1 << "'s leakageEnergy is: " << leakagePowerPerLayer[i] * systemClock *1e12 << "pJ" << endl;
+        //     cout << "layer" << i+1 << "'s buffer latency is: " << bufferLatencyPerLayer[i]*1e9 << "ns" << endl;
+        //     cout << "layer" << i+1 << "'s buffer readDynamicEnergy is: " << bufferEnergyPerLayer[i]*1e12 << "pJ" << endl;
+        //     cout << "layer" << i+1 << "'s ic latency is: " << icLatencyPerLayer[i]*1e9 << "ns" << endl;
+        //     cout << "layer" << i+1 << "'s ic readDynamicEnergy is: " << icEnergyPerLayer[i]*1e12 << "pJ" << endl;
+
+        //     cout << endl;
+        //     cout << "************************ Breakdown of Latency and Dynamic Energy *************************" << endl;
+        //     cout << endl;
+        //     cout << "----------- ADC (or S/As and precharger for SRAM) readLatency is : " << coreLatencyADCPerLayer[i]*1e9 << "ns" << endl;
+        //     cout << "----------- Accumulation Circuits (subarray level: adders, shiftAdds; PE/Tile/Global level: accumulation units) readLatency is : " << coreLatencyAccumPerLayer[i]*1e9 << "ns" << endl;
+        //     cout << "----------- Other Peripheries (e.g. decoders, mux, switchmatrix, buffers, IC, pooling and activation units) readLatency is : " << coreLatencyOtherPerLayer[i]*1e9 << "ns" << endl;
+        //     cout << "----------- ADC (or S/As and precharger for SRAM) readDynamicEnergy is : " << coreEnergyADCPerLayer[i]*1e12 << "pJ" << endl;
+        //     cout << "----------- Accumulation Circuits (subarray level: adders, shiftAdds; PE/Tile/Global level: accumulation units) readDynamicEnergy is : " << coreEnergyAccumPerLayer[i]*1e12 << "pJ" << endl;
+        //     cout << "----------- Other Peripheries (e.g. decoders, mux, switchmatrix, buffers, IC, pooling and activation units) readDynamicEnergy is : " << coreEnergyOtherPerLayer[i]*1e12 << "pJ" << endl;
+        //     cout << endl;
+        //     cout << "************************ Breakdown of Latency and Dynamic Energy *************************" << endl;
+        //     cout << endl;
+            
+        //     chipReadLatency = systemClock;
+        //     chipReadDynamicEnergy += readDynamicEnergyPerLayer[i];
+        //     // Anni update: average leakage power considering read latency
+        //     chipLeakageEnergy += leakagePowerPerLayer[i] * systemClock;
+        //     chipLeakage += leakagePowerPerLayer[i];
+        //     chipbufferLatency = MAX(chipbufferLatency, bufferLatencyPerLayer[i]);
+        //     chipbufferReadDynamicEnergy += bufferEnergyPerLayer[i];
+        //     chipicLatency = MAX(chipicLatency, icLatencyPerLayer[i]);
+        //     chipicReadDynamicEnergy += icEnergyPerLayer[i];
+            
+        //     chipLatencyADC = MAX(chipLatencyADC, coreLatencyADCPerLayer[i]);
+        //     chipLatencyAccum = MAX(chipLatencyAccum, coreLatencyAccumPerLayer[i]);
+        //     chipLatencyOther = MAX(chipLatencyOther, coreLatencyOtherPerLayer[i]);
+        //     chipEnergyADC += coreEnergyADCPerLayer[i];
+        //     chipEnergyAccum += coreEnergyAccumPerLayer[i];
+        //     chipEnergyOther += coreEnergyOtherPerLayer[i];
+        // }
         
     }
     
@@ -1277,46 +1464,32 @@ int main(int argc, char * argv[]) {
         cout << "Analog memcelltype: " << param->analogMemcellType << ", SubArray: " << param->analogNumRowSubArray << "x" << param->analogNumColSubArray << endl;
         cout << "Digital memcelltype: " << param->digitalMemcellType << ", SubArray: " << param->digitalNumRowSubArray << "x" << param->digitalNumColSubArray << endl;
         cout << endl;
+        cout << "(Analog/Digital/Combined per-layer breakdown shown above; chip totals use Combined)" << endl;
+        cout << endl;
 
-        int originalMemcellType = param->memcelltype;
-        int originalNumRowSubArray = param->numRowSubArray;
-        int originalNumColSubArray = param->numColSubArray;
-        int originalNumColPerSynapse = param->numColPerSynapse;
-        int originalNumColMuxed = param->numColMuxed;
-        int originalActivePlaneType = param->activePlaneType;
-        double originalClkFreq = param->clkFreq;
+        PPASummary combinedSummary;
+        combinedSummary.chipArea = chipArea;
+        combinedSummary.chipAreaArray = chipAreaArray;
+        combinedSummary.chipAreaIC = chipAreaIC;
+        combinedSummary.chipAreaADC = chipAreaADC;
+        combinedSummary.chipAreaAccum = chipAreaAccum;
+        combinedSummary.chipAreaOther = chipAreaOther;
+        combinedSummary.clkPeriod = clkPeriod;
+        combinedSummary.chipReadLatency = chipReadLatency;
+        combinedSummary.chipReadDynamicEnergy = chipReadDynamicEnergy;
+        combinedSummary.chipLeakageEnergy = chipLeakageEnergy;
+        combinedSummary.chipLeakagePower = chipLeakage;
+        combinedSummary.chipBufferLatency = chipbufferLatency;
+        combinedSummary.chipBufferEnergy = chipbufferReadDynamicEnergy;
+        combinedSummary.chipIcLatency = chipicLatency;
+        combinedSummary.chipIcEnergy = chipicReadDynamicEnergy;
+        combinedSummary.chipLatencyADC = chipLatencyADC;
+        combinedSummary.chipLatencyAccum = chipLatencyAccum;
+        combinedSummary.chipLatencyOther = chipLatencyOther;
+        combinedSummary.chipEnergyADC = chipEnergyADC;
+        combinedSummary.chipEnergyAccum = chipEnergyAccum;
+        combinedSummary.chipEnergyOther = chipEnergyOther;
 
-        param->numColPerSynapse = 1;
-
-        PPASummary analogSummary;
-        PPASummary digitalSummary;
-
-        param->activePlaneType = 1;
-        param->numColMuxed = originalNumColMuxed;
-        ApplyArrayType(false);
-        if (HasActiveLayers(netStructure)) {
-            analogSummary = RunPPAPass(netStructure, weightFiles, inputFiles, "Analog", false);
-        }
-
-        param->activePlaneType = 2;
-        param->numColMuxed = originalNumColMuxed;
-        ApplyArrayType(true);
-        if (HasActiveLayers(netStructure)) {
-            digitalSummary = RunPPAPass(netStructure, weightFiles, inputFiles, "Digital", false);
-        }
-
-        param->memcelltype = originalMemcellType;
-        param->numRowSubArray = originalNumRowSubArray;
-        param->numColSubArray = originalNumColSubArray;
-        param->numColPerSynapse = originalNumColPerSynapse;
-        param->numColMuxed = originalNumColMuxed;
-        param->activePlaneType = originalActivePlaneType;
-        param->clkFreq = originalClkFreq;
-
-        PPASummary combinedSummary = CombineSummaries(analogSummary, digitalSummary);
-
-        PrintPPASummary(analogSummary, "Analog");
-        PrintPPASummary(digitalSummary, "Digital");
         PrintPPASummary(combinedSummary, "Analog + Digital");
 
         cout << "----------------------------- Performance (Analog + Digital) -------------------------------" << endl;

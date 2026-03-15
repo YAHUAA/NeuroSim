@@ -1045,12 +1045,15 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 						// adder is pipelined with ADC
 						readLatencyAccum += numReadOperationPerRow*(numRow*activityRowRead-1) * (ceil(adder.readLatency*clkFreq)-1);		
 						// shiftAddWeight and shiftAddInput are pipelined with ADC+Adder (no mux, only once computation for whole array)
-						readLatencyAccum += MAX(ceil((shiftAddWeight.adder.readLatency*(numCellPerSynapse-1)+shiftAddInput.adder.readLatency)*clkFreq)-(readLatencyADC+readLatencyAccum), 0);	
+						// readLatencyAccum += MAX(ceil((shiftAddWeight.adder.readLatency*(numCellPerSynapse-1)+shiftAddInput.adder.readLatency)*clkFreq)-(readLatencyADC+readLatencyAccum), 0);	
+						readLatencyAccum += MAX(ceil(shiftAddInput.adder.readLatency*clkFreq)-(readLatencyADC+readLatencyAccum), 0);	
 					} else {
 						readLatencyADC = (precharger.readLatency + colDelay + senseAmp.readLatency) * numReadOperationPerRow*numRow*activityRowRead * (validated==true? param->beta : 1);		
 						readLatencyOther = wlDecoder.readLatency * numRow*activityRowRead * (validated==true? param->beta : 1);
 						// Anni update
-						readLatencyAccum = MAX(adder.readLatency*(numReadOperationPerRow*numRow*activityRowRead-1) + shiftAddWeight.adder.readLatency*(numCellPerSynapse-1) + \
+						// readLatencyAccum = MAX(adder.readLatency*(numReadOperationPerRow*numRow*activityRowRead-1) + shiftAddWeight.adder.readLatency*(numCellPerSynapse-1) + \
+						// 						shiftAddInput.adder.readLatency - readLatencyADC - readLatencyOther, 0);
+						readLatencyAccum = MAX(0 + \
 											shiftAddInput.adder.readLatency - readLatencyADC - readLatencyOther, 0);
 					}
 					readLatency = readLatencyADC + readLatencyAccum + readLatencyOther;
@@ -1173,7 +1176,8 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 							readLatencyAccum += numColMuxed*(numAdd-1) * (ceil(adder.readLatency*clkFreq)-1);	
 						}	
 						if (numCellPerSynapse > 1) {	// shiftAddWeight is pipelined with adder+ADC of one column
-							readLatencyAccum += (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse) * MAX(ceil(shiftAddWeight.adder.readLatency*clkFreq) - (readLatencyADC+readLatencyAccum)/numColMuxed, 0);	
+							// readLatencyAccum += (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse) * MAX(ceil(shiftAddWeight.adder.readLatency*clkFreq) - (readLatencyADC+readLatencyAccum)/numColMuxed, 0);	
+							readLatencyAccum += 0;	
 						} 
 						if (numReadPulse > 1) {	 // shiftAddInput is pipelined with adder+ADC+shiftaddweight of numCellPerSynapse columns
 							readLatencyAccum += ceil(numColMuxed/numCellPerSynapse) * MAX(ceil(shiftAddInput.adder.readLatency*clkFreq) - (readLatencyADC+readLatencyAccum)/ceil(numColMuxed/numCellPerSynapse), 0);	
@@ -1182,7 +1186,9 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 						readLatencyADC = (precharger.readLatency + colDelay + multilevelSenseAmp.readLatency + multilevelSAEncoder.readLatency + sarADC.readLatency) * numColMuxed * (validated==true? param->beta : 1) * numAdd;
 						readLatencyOther = MAX(wlSwitchMatrix.readLatency * numAdd, ((numColMuxed > 1)==true? (mux.readLatency+muxDecoder.readLatency):0) ) * numColMuxed * (validated==true? param->beta : 1);
 						// Anni update: hide readLatencyAccum by pipeline
-						readLatencyAccum = MAX(adder.readLatency * numColMuxed*(numAdd-1) + shiftAddWeight.adder.readLatency * (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse) + \
+						// readLatencyAccum = MAX(adder.readLatency * numColMuxed*(numAdd-1) + shiftAddWeight.adder.readLatency * (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse) + \
+											shiftAddInput.adder.readLatency * ceil(numColMuxed/numCellPerSynapse) - readLatencyADC - readLatencyOther, 0);
+						readLatencyAccum = MAX( 0 + \
 											shiftAddInput.adder.readLatency * ceil(numColMuxed/numCellPerSynapse) - readLatencyADC - readLatencyOther, 0);
 					}					
 					readLatency = readLatencyADC + readLatencyAccum + readLatencyOther;
@@ -1339,6 +1345,8 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 					}
 					if (numCellPerSynapse > 1) {
 						shiftAddWeight.CalculateLatency(1);	// numRead = (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse)
+						// Make shiftAddWeight.adder.readLatency = 0
+						shiftAddWeight.adder.readLatency = 0;
 					}
 					if (numReadPulse > 1) {
 						shiftAddInput.CalculateLatency(1);	// numRead = ceil(numColMuxed/numCellPerSynapse)
@@ -1413,6 +1421,8 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 					dff.CalculateLatency(1e20, 1);
 					if (numCellPerSynapse > 1) {
 						shiftAddWeight.CalculateLatency(1);	// numRead = (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse)
+						// Make shiftAddWeight.adder.readLatency = 0 to avoid the error of readLatencyAccum calculation
+						shiftAddWeight.adder.readLatency = 0;
 					}
 					if (numReadPulse > 1) {
 						shiftAddInput.CalculateLatency(1);	// numRead = ceil(numColMuxed/numCellPerSynapse)
@@ -1532,6 +1542,8 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 					if (numCellPerSynapse > 1) {
 						shiftAddWeight.CalculateLatency(1);	// numRead = (numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse)
 					}
+					// Make shiftAddWeight.adder.readLatency = 0 to avoid the error of readLatencyAccum calculation
+					shiftAddWeight.adder.readLatency = 0;
 					if (numReadPulse > 1) {
 						shiftAddInput.CalculateLatency(1);	// numRead = ceil(numColMuxed/numCellPerSynapse)
 					}
@@ -1649,6 +1661,8 @@ void SubArray::CalculateLatency(double columnRes, const vector<double> &columnRe
 						adder.CalculateLatency(1e20, dff.capTgDrain, 1);
 						dff.CalculateLatency(1e20, 1);
 					}
+					// Make adder.readLatency = 0
+					adder.readLatency = 0;
 					if (param->synchronous) {
 						readLatencyADC = numColMuxed * numAdd;
 						// adder is pipelined with ADC
@@ -1708,6 +1722,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 				if (numCellPerSynapse > 1) {
 					shiftAddWeight.CalculatePower(numCellPerSynapse-1);	
 				}
+				// Make shiftAddWeight.readDynamicEnergy = 0 to avoid the error of readDynamicEnergyAccum calculation
+				shiftAddWeight.readDynamicEnergy = 0;
 				if (numReadPulse > 1) {
 					shiftAddInput.CalculatePower(1);					
 				}
@@ -1730,7 +1746,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 				readDynamicEnergy += shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
 				
 				readDynamicEnergyADC = precharger.readDynamicEnergy + readDynamicEnergyArray + senseAmp.readDynamicEnergy;
-				readDynamicEnergyAccum = adder.readDynamicEnergy + dff.readDynamicEnergy + shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
+				/// readDynamicEnergyAccum = adder.readDynamicEnergy + dff.readDynamicEnergy + shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
+				readDynamicEnergyAccum = dff.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
 				readDynamicEnergyOther = wlDecoder.readDynamicEnergy;
 
 				// Write
@@ -1777,6 +1794,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 				if (numCellPerSynapse > 1) {
 					shiftAddWeight.CalculatePower((numCellPerSynapse-1)*ceil(numColMuxed/numCellPerSynapse));	
 				}
+				// Make shiftAddWeight.readDynamicEnergy = 0 to avoid the error of readDynamicEnergyAccum calculation
+				shiftAddWeight.readDynamicEnergy = 0;
 				if (numReadPulse > 1) {
 					shiftAddInput.CalculatePower(ceil(numColMuxed/numCellPerSynapse));		
 				}
@@ -1811,7 +1830,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 				// 1.4 update : precharger not needed 230619
 				readDynamicEnergyADC = readDynamicEnergyArray + multilevelSenseAmp.readDynamicEnergy + multilevelSAEncoder.readDynamicEnergy + sarADC.readDynamicEnergy;				
 				// Anni update
-				readDynamicEnergyAccum = shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy + adder.readDynamicEnergy + dff.readDynamicEnergy;
+				/// readDynamicEnergyAccum = shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy + adder.readDynamicEnergy + dff.readDynamicEnergy;
+				readDynamicEnergyAccum = dff.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
 				readDynamicEnergyOther = wlSwitchMatrix.readDynamicEnergy + ((numColMuxed > 1)==true? (mux.readDynamicEnergy + muxDecoder.readDynamicEnergy):0);
 				
 				// Write
@@ -1999,7 +2019,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 				
 				readDynamicEnergyADC = readDynamicEnergyArray + multilevelSenseAmp.readDynamicEnergy + multilevelSAEncoder.readDynamicEnergy + sarADC.readDynamicEnergy;
 				// Anni update: accum, other
-				readDynamicEnergyAccum = shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy + adder.readDynamicEnergy + dff.readDynamicEnergy;				
+				/// readDynamicEnergyAccum = shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy + adder.readDynamicEnergy + dff.readDynamicEnergy;				
+				readDynamicEnergyAccum = dff.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
 				readDynamicEnergyOther = wlNewSwitchMatrix.readDynamicEnergy + wlSwitchMatrix.readDynamicEnergy + ((numColMuxed > 1)==true? (mux.readDynamicEnergy + muxDecoder.readDynamicEnergy):0);								
 				
 				// Leakage
@@ -2087,7 +2108,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 				readDynamicEnergy += sarADC.readDynamicEnergy;
 				
 				readDynamicEnergyADC = readDynamicEnergyArray + multilevelSenseAmp.readDynamicEnergy + multilevelSAEncoder.readDynamicEnergy + sarADC.readDynamicEnergy;
-				readDynamicEnergyAccum = adder.readDynamicEnergy + dff.readDynamicEnergy + shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
+				/// readDynamicEnergyAccum = adder.readDynamicEnergy + dff.readDynamicEnergy + shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
+				readDynamicEnergyAccum = dff.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
 				readDynamicEnergyOther = wlDecoder.readDynamicEnergy + wlNewDecoderDriver.readDynamicEnergy + wlDecoderDriver.readDynamicEnergy + ((numColMuxed > 1)==true? (mux.readDynamicEnergy + muxDecoder.readDynamicEnergy):0);
 
 				// Write					
@@ -2182,7 +2204,8 @@ void SubArray::CalculatePower(const vector<double> &columnResistance) {
 
 
 				// Anni update: accum, other
-				readDynamicEnergyAccum = shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy + adder.readDynamicEnergy + dff.readDynamicEnergy;				
+				/// readDynamicEnergyAccum = shiftAddWeight.readDynamicEnergy + shiftAddInput.readDynamicEnergy + adder.readDynamicEnergy + dff.readDynamicEnergy;				
+				readDynamicEnergyAccum = dff.readDynamicEnergy + shiftAddInput.readDynamicEnergy;
 				readDynamicEnergyOther = wlNewSwitchMatrix.readDynamicEnergy + wlSwitchMatrix.readDynamicEnergy + ((numColMuxed > 1)==true? (mux.readDynamicEnergy + muxDecoder.readDynamicEnergy):0);
 				
 				// Write				

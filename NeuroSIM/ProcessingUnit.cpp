@@ -58,6 +58,10 @@ using namespace std;
 
 extern Param *param;
 
+extern InputParameter inputParameter;
+extern Technology tech;
+extern MemCell cell;
+
 AdderTree *adderTreeNM;
 Bus *busInputNM;
 Bus *busOutputNM;
@@ -69,6 +73,9 @@ Bus *busInputCM;
 Bus *busOutputCM;
 DFF *bufferInputCM;
 DFF *bufferOutputCM;
+
+// Debug flag: print accumulation energy breakdown only once
+static bool g_debugAccumPrinted = false;
 
 void ProcessingUnitInitialize(SubArray *& subArray, InputParameter& inputParameter, Technology& tech, MemCell& cell, int _numSubArrayRowNM, int _numSubArrayColNM, int _numSubArrayRowCM, int _numSubArrayColCM) {
 
@@ -336,6 +343,10 @@ double ProcessingUnitCalculatePerformance(SubArray *subArray, const vector<vecto
 	*coreLatencyAccum = 0;
 	*coreLatencyOther = 0;
 
+	// Debug accumulators to see which part dominates accumulation energy
+	double debugEnergyAccum_subArray = 0.0;
+	double debugEnergyAccum_adder   = 0.0;
+
 	// Anni update: update Clock frequency
 	if(!CalculateclkFreq) {	
 		subArray->clkFreq = param->clkFreq; 
@@ -411,26 +422,99 @@ double ProcessingUnitCalculatePerformance(SubArray *subArray, const vector<vecto
 								*coreEnergyADC += subArray->readDynamicEnergyADC;
 								*coreEnergyAccum += subArray->readDynamicEnergyAccum;
 								*coreEnergyOther += subArray->readDynamicEnergyOther;
+								debugEnergyAccum_subArray += subArray->readDynamicEnergyAccum;
 							}
 						}
 						if (NMpe) {
-							adderTreeNM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
-							adderTreeNM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
-							*readLatency = MAX(subArrayReadLatency + adderTreeNM->readLatency, (*readLatency));
-							*readDynamicEnergy += adderTreeNM->readDynamicEnergy;
+							double accumLatency = 0, accumEnergy = 0;
+							if (param->bitPlaneMappingMode) {
+								// bit-plane 模式：仅 PlaneShiftAdd（planeSum << b），不经过 adderTree
+								if (!CalculateclkFreq) {
+									int peRows = numSubArrayRow * param->numRowSubArray;
+									int planeSumBit = param->numBitInput + (int)ceil(log2((double)peRows + 1.0));
+									if (planeSumBit < 1) planeSumBit = 1;
+									int numUnit = weightMatrixCol;
+									if (numUnit < 1) numUnit = 1;
+									int numRead = (param->numBitInput > 0) ? (int)ceil((double)numInVector/(double)param->numBitInput) : numInVector;
+									numRead *= (int)ceil(param->numColMuxed/param->numColPerSynapse);
+									// shift 位数 b：planeSum << b，能耗/延时与 (b+1) 成正比
+									int b = param->currentPlaneIndex;
+									int numReadShift = numRead * (b + 1);
+									// reuseFactor：time_multiplexed 时 t_shift_effective = t_shift * reuseFactor
+									int reuseFactor = 1;
+									if (param->planeShiftReuseMode != 0 && param->numPlaneShiftUnitsPerPE > 0) {
+										reuseFactor = (int)ceil((double)param->synapseBit / (double)param->numPlaneShiftUnitsPerPE);
+									}
+									BitShifter planeShifter(inputParameter, tech, cell);
+									planeShifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+									planeShifter.CalculateArea(0, 1e-3, NONE);
+									planeShifter.CalculateLatency(numReadShift);
+									planeShifter.CalculatePower(numReadShift);
+									AdderTree planeShiftAdder(inputParameter, tech, cell);
+									planeShiftAdder.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+									planeShiftAdder.CalculateArea(0, 1e-3, NONE);
+									planeShiftAdder.CalculateLatency(numReadShift, numUnit, 0);
+									planeShiftAdder.CalculatePower(numReadShift, numUnit);
+									accumLatency = MAX(planeShifter.readLatency, planeShiftAdder.readLatency) * reuseFactor;
+									accumEnergy = planeShifter.readDynamicEnergy + planeShiftAdder.readDynamicEnergy;
+								}
+							} else {
+								adderTreeNM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
+								adderTreeNM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
+								accumLatency = adderTreeNM->readLatency;
+								accumEnergy = adderTreeNM->readDynamicEnergy;
+							}
+							*readLatency = MAX(subArrayReadLatency + accumLatency, (*readLatency));
+							*readDynamicEnergy += accumEnergy;
 							*coreLatencyADC = MAX(subArrayLatencyADC, (*coreLatencyADC));
-							*coreLatencyAccum = MAX(subArrayLatencyAccum + adderTreeNM->readLatency, (*coreLatencyAccum));
+							*coreLatencyAccum = MAX(subArrayLatencyAccum + accumLatency, (*coreLatencyAccum));
 							*coreLatencyOther = MAX(subArrayLatencyOther, (*coreLatencyOther));
-							*coreEnergyAccum += adderTreeNM->readDynamicEnergy;
+							*coreEnergyAccum += accumEnergy;
+							debugEnergyAccum_adder += accumEnergy;
 						} else {
-							adderTreeCM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
-							adderTreeCM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
-							*readLatency = MAX(subArrayReadLatency + adderTreeCM->readLatency, (*readLatency));
-							*readDynamicEnergy += adderTreeCM->readDynamicEnergy;
+							double accumLatency = 0, accumEnergy = 0;
+							if (param->bitPlaneMappingMode) {
+								// bit-plane 模式：仅 PlaneShiftAdd（planeSum << b），不经过 adderTree
+								if (!CalculateclkFreq) {
+									int peRows = numSubArrayRow * param->numRowSubArray;
+									int planeSumBit = param->numBitInput + (int)ceil(log2((double)peRows + 1.0));
+									if (planeSumBit < 1) planeSumBit = 1;
+									int numUnit = weightMatrixCol;
+									if (numUnit < 1) numUnit = 1;
+									int numRead = (param->numBitInput > 0) ? (int)ceil((double)numInVector/(double)param->numBitInput) : numInVector;
+									numRead *= (int)ceil(param->numColMuxed/param->numColPerSynapse);
+									int b = param->currentPlaneIndex;
+									int numReadShift = numRead * (b + 1);
+									int reuseFactor = 1;
+									if (param->planeShiftReuseMode != 0 && param->numPlaneShiftUnitsPerPE > 0) {
+										reuseFactor = (int)ceil((double)param->synapseBit / (double)param->numPlaneShiftUnitsPerPE);
+									}
+									BitShifter planeShifter(inputParameter, tech, cell);
+									planeShifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+									planeShifter.CalculateArea(0, 1e-3, NONE);
+									planeShifter.CalculateLatency(numReadShift);
+									planeShifter.CalculatePower(numReadShift);
+									AdderTree planeShiftAdder(inputParameter, tech, cell);
+									planeShiftAdder.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+									planeShiftAdder.CalculateArea(0, 1e-3, NONE);
+									planeShiftAdder.CalculateLatency(numReadShift, numUnit, 0);
+									planeShiftAdder.CalculatePower(numReadShift, numUnit);
+									accumLatency = MAX(planeShifter.readLatency, planeShiftAdder.readLatency) * reuseFactor;
+									accumEnergy = planeShifter.readDynamicEnergy + planeShiftAdder.readDynamicEnergy;
+								}
+							} else {
+								adderTreeCM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
+								adderTreeCM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
+								accumLatency = adderTreeCM->readLatency;
+								accumEnergy = adderTreeCM->readDynamicEnergy;
+							}
+							*readLatency = MAX(subArrayReadLatency + accumLatency, (*readLatency));
+							*readDynamicEnergy += accumEnergy;
 							*coreLatencyADC = MAX(subArrayLatencyADC, (*coreLatencyADC));
-							*coreLatencyAccum = MAX(subArrayLatencyAccum + adderTreeCM->readLatency, (*coreLatencyAccum));
+							*coreLatencyAccum = MAX(subArrayLatencyAccum + accumLatency, (*coreLatencyAccum));
 							*coreLatencyOther = MAX(subArrayLatencyOther, (*coreLatencyOther));
-							*coreEnergyAccum += adderTreeCM->readDynamicEnergy;
+							*coreEnergyAccum += accumEnergy;
+							debugEnergyAccum_adder += accumEnergy;
 						}
 					}
 				}
@@ -490,6 +574,7 @@ double ProcessingUnitCalculatePerformance(SubArray *subArray, const vector<vecto
 					*coreEnergyADC += subArray->readDynamicEnergyADC;
 					*coreEnergyAccum += subArray->readDynamicEnergyAccum;
 					*coreEnergyOther += subArray->readDynamicEnergyOther;
+					debugEnergyAccum_subArray += subArray->readDynamicEnergyAccum;
 				}
 			}
 			
@@ -557,6 +642,7 @@ double ProcessingUnitCalculatePerformance(SubArray *subArray, const vector<vecto
 							*coreEnergyADC += subArray->readDynamicEnergyADC;
 							*coreEnergyAccum += subArray->readDynamicEnergyAccum;
 							*coreEnergyOther += subArray->readDynamicEnergyOther;
+							debugEnergyAccum_subArray += subArray->readDynamicEnergyAccum;
 						}
 					}
 					*readLatency = MAX(subArrayReadLatency, (*readLatency));
@@ -567,20 +653,89 @@ double ProcessingUnitCalculatePerformance(SubArray *subArray, const vector<vecto
 			}
 		}
 		if (NMpe) {
-			adderTreeNM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
-			adderTreeNM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
-			*readLatency += adderTreeNM->readLatency;
-			*coreLatencyAccum += adderTreeNM->readLatency;
-			*readDynamicEnergy += adderTreeNM->readDynamicEnergy;
-			*coreEnergyAccum += adderTreeNM->readDynamicEnergy;
+			double accumLatency = 0, accumEnergy = 0;
+			if (param->bitPlaneMappingMode) {
+				// bit-plane 模式：仅 PlaneShiftAdd（planeSum << b），不经过 adderTree
+				if (!CalculateclkFreq) {
+					int peRows = numSubArrayRow * param->numRowSubArray;
+					int planeSumBit = param->numBitInput + (int)ceil(log2((double)peRows + 1.0));
+					if (planeSumBit < 1) planeSumBit = 1;
+					int numUnit = weightMatrixCol;
+					if (numUnit < 1) numUnit = 1;
+					int numRead = (param->numBitInput > 0) ? (int)ceil((double)numInVector/(double)param->numBitInput) : numInVector;
+					numRead *= (int)ceil(param->numColMuxed/param->numColPerSynapse);
+					int b = param->currentPlaneIndex;
+					int numReadShift = numRead * (b + 1);
+					int reuseFactor = 1;
+					if (param->planeShiftReuseMode != 0 && param->numPlaneShiftUnitsPerPE > 0) {
+						reuseFactor = (int)ceil((double)param->synapseBit / (double)param->numPlaneShiftUnitsPerPE);
+					}
+					BitShifter planeShifter(inputParameter, tech, cell);
+					planeShifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+					planeShifter.CalculateArea(0, 1e-3, NONE);
+					planeShifter.CalculateLatency(numReadShift);
+					planeShifter.CalculatePower(numReadShift);
+					AdderTree planeShiftAdder(inputParameter, tech, cell);
+					planeShiftAdder.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+					planeShiftAdder.CalculateArea(0, 1e-3, NONE);
+					planeShiftAdder.CalculateLatency(numReadShift, numUnit, 0);
+					planeShiftAdder.CalculatePower(numReadShift, numUnit);
+					accumLatency = MAX(planeShifter.readLatency, planeShiftAdder.readLatency) * reuseFactor;
+					accumEnergy = planeShifter.readDynamicEnergy + planeShiftAdder.readDynamicEnergy;
+				}
+			} else {
+				adderTreeNM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
+				adderTreeNM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
+				accumLatency = adderTreeNM->readLatency;
+				accumEnergy = adderTreeNM->readDynamicEnergy;
+			}
+			*readLatency += accumLatency;
+			*coreLatencyAccum += accumLatency;
+			*readDynamicEnergy += accumEnergy;
+			*coreEnergyAccum += accumEnergy;
+			debugEnergyAccum_adder += accumEnergy;
 		} else {
-
-			adderTreeCM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
-			adderTreeCM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
-			*readLatency += adderTreeCM->readLatency;
-			*coreLatencyAccum += adderTreeCM->readLatency;
-			*readDynamicEnergy += adderTreeCM->readDynamicEnergy;
-			*coreEnergyAccum += adderTreeCM->readDynamicEnergy;
+			double accumLatency = 0, accumEnergy = 0;
+			if (param->bitPlaneMappingMode) {
+				// bit-plane 模式：仅 PlaneShiftAdd（planeSum << b），不经过 adderTree
+				if (!CalculateclkFreq) {
+					int peRows = numSubArrayRow * param->numRowSubArray;
+					int planeSumBit = param->numBitInput + (int)ceil(log2((double)peRows + 1.0));
+					if (planeSumBit < 1) planeSumBit = 1;
+					int numUnit = weightMatrixCol;
+					if (numUnit < 1) numUnit = 1;
+					int numRead = (param->numBitInput > 0) ? (int)ceil((double)numInVector/(double)param->numBitInput) : numInVector;
+					numRead *= (int)ceil(param->numColMuxed/param->numColPerSynapse);
+					int b = param->currentPlaneIndex;
+					int numReadShift = numRead * (b + 1);
+					int reuseFactor = 1;
+					if (param->planeShiftReuseMode != 0 && param->numPlaneShiftUnitsPerPE > 0) {
+						reuseFactor = (int)ceil((double)param->synapseBit / (double)param->numPlaneShiftUnitsPerPE);
+					}
+					BitShifter planeShifter(inputParameter, tech, cell);
+					planeShifter.Initialize(numUnit, planeSumBit, param->clkFreq);
+					planeShifter.CalculateArea(0, 1e-3, NONE);
+					planeShifter.CalculateLatency(numReadShift);
+					planeShifter.CalculatePower(numReadShift);
+					AdderTree planeShiftAdder(inputParameter, tech, cell);
+					planeShiftAdder.Initialize(1, planeSumBit, numUnit, param->clkFreq);
+					planeShiftAdder.CalculateArea(0, 1e-3, NONE);
+					planeShiftAdder.CalculateLatency(numReadShift, numUnit, 0);
+					planeShiftAdder.CalculatePower(numReadShift, numUnit);
+					accumLatency = MAX(planeShifter.readLatency, planeShiftAdder.readLatency) * reuseFactor;
+					accumEnergy = planeShifter.readDynamicEnergy + planeShiftAdder.readDynamicEnergy;
+				}
+			} else {
+				adderTreeCM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray), 0);
+				adderTreeCM->CalculatePower((int)(numInVector/param->numBitInput)*ceil(param->numColMuxed/param->numColPerSynapse), ceil((double) weightMatrixRow/(double) param->numRowSubArray));
+				accumLatency = adderTreeCM->readLatency;
+				accumEnergy = adderTreeCM->readDynamicEnergy;
+			}
+			*readLatency += accumLatency;
+			*coreLatencyAccum += accumLatency;
+			*readDynamicEnergy += accumEnergy;
+			*coreEnergyAccum += accumEnergy;
+			debugEnergyAccum_adder += accumEnergy;
 		}
 		
 	}
@@ -652,6 +807,16 @@ double ProcessingUnitCalculatePerformance(SubArray *subArray, const vector<vecto
 		*readDynamicEnergy += (*bufferDynamicEnergy) + (*icDynamicEnergy);
 			
 		*coreEnergyOther += (*bufferDynamicEnergy) + (*icDynamicEnergy);		
+	}
+
+	// Print one-shot debug info to locate abnormal accumulation energy
+	if (!CalculateclkFreq && !g_debugAccumPrinted) {
+		cout << "===== Accumulation Energy Breakdown (first PE call) =====" << endl;
+		cout << "  coreEnergyAccum total : " << *coreEnergyAccum << " J" << endl;
+		cout << "  from subArray accum   : " << debugEnergyAccum_subArray << " J" << endl;
+		cout << "  from adder trees / PlaneShiftAdd : " << debugEnergyAccum_adder << " J" << endl;
+		cout << "=========================================================" << endl;
+		g_debugAccumPrinted = true;
 	}
 	return 0;
 }

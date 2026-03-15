@@ -78,6 +78,9 @@ AdderTree *accumulationNM;
 Sigmoid *sigmoidNM;
 BitShifter *reLuNM;
 
+// Debug flag: print Tile-level accumulation breakdown only once
+static bool g_debugTileAccumPrinted = false;
+
 void TileInitialize(InputParameter& inputParameter, Technology& tech, MemCell& cell, double _numPENM, double _peSizeNM, double _numPECM, double _peSizeCM){
 	
 	subArrayInPE = new SubArray(inputParameter, tech, cell);
@@ -121,9 +124,25 @@ void TileInitialize(InputParameter& inputParameter, Technology& tech, MemCell& c
 		numBitSubarrayOutput = ceil(log2((double)param->numRowSubArray))+param->cellBit+param->numBitInput+(param->numColPerSynapse-1)*param->cellBit+1;
 	}
 
+	// bit-plane 模式：PE 输出为 (planeSum << b)，位宽 planeSumBit + b；设计时取最坏 planeSumBit + (synapseBit-1)
+	// 与 ProcessingUnit 一致：peRows = numSubArrayRow * numRowSubArray，numSubArrayRow = ceil(sqrt(numSubArray))
+	int planeSumBitNM = 0, planeSumBitCM = 0;
+	if (param->bitPlaneMappingMode) {
+		int peRowsNM = (int)ceil(sqrt(numSubArrayNM)) * param->numRowSubArray;
+		int peRowsCM = (int)ceil(sqrt(numSubArrayCM)) * param->numRowSubArray;
+		planeSumBitNM = param->numBitInput + (int)ceil(log2((double)peRowsNM + 1.0));
+		planeSumBitCM = param->numBitInput + (int)ceil(log2((double)peRowsCM + 1.0));
+		if (planeSumBitNM < 1) planeSumBitNM = 1;
+		if (planeSumBitCM < 1) planeSumBitCM = 1;
+	}
+
 	if (param->novelMapping) {
 		// Anni update: numBitPEOutputNM, numOutBufferCoreNM, numInBufferCoreNM
-		numBitPEOutputNM = numBitSubarrayOutput + ceil(sqrt(numSubArrayNM));	
+		if (param->bitPlaneMappingMode) {
+			numBitPEOutputNM = planeSumBitNM + (param->synapseBit > 0 ? param->synapseBit - 1 : 0);
+		} else {
+			numBitPEOutputNM = numBitSubarrayOutput + ceil(sqrt(numSubArrayNM));
+		}	
         // 230920 update
         accumulationNM->Initialize(numPENM, numBitPEOutputNM, ceil((double)peSizeNM/(double)param->numColMuxed), param->clkFreq);
 		if (!param->chipActivation) {
@@ -178,7 +197,11 @@ void TileInitialize(InputParameter& inputParameter, Technology& tech, MemCell& c
 	} 
 
 	// Anni update: numBitPEOutputCM, numOutBufferCoreCM, numInBufferCoreCM
-	numBitPEOutputCM = numBitSubarrayOutput + ceil(sqrt(numSubArrayCM));	
+	if (param->bitPlaneMappingMode) {
+		numBitPEOutputCM = planeSumBitCM + (param->synapseBit > 0 ? param->synapseBit - 1 : 0);
+	} else {
+		numBitPEOutputCM = numBitSubarrayOutput + ceil(sqrt(numSubArrayCM));
+	}
     // 230920 update
     accumulationCM->Initialize(numPECM, numBitPEOutputCM, ceil((double)numPECM*(double)peSizeCM/(double)param->numColMuxed), param->clkFreq);
 	if (!param->chipActivation) {
@@ -359,6 +382,10 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 	*coreLatencyAccum = 0;
 	*coreLatencyOther = 0;
 
+	// Debug accumulators: Tile-level accumulation energy sources
+	double debugTileAccum_fromPE    = 0.0;
+	double debugTileAccum_fromLocal = 0.0; // accumulationCM / accumulationNM inside Tile
+
 	// Anni update: update Clock frequency
 	if(!CalculateclkFreq) {	
 		inputBufferCM->clkFreq = param->clkFreq; 
@@ -410,6 +437,7 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 				*coreEnergyADC = peEnergyADC;
 				*coreEnergyAccum = peEnergyAccum;
 				*coreEnergyOther = peEnergyOther;
+				debugTileAccum_fromPE += peEnergyAccum;
 				// no accumulation access
 			} else {
 				// # duplication is smaller then # PE, means only a group of PE take the assigned weight  --> not "fully" duplication
@@ -448,6 +476,7 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 							*coreEnergyADC += peEnergyADC;
 							*coreEnergyAccum += peEnergyAccum;
 							*coreEnergyOther += peEnergyOther;
+							debugTileAccum_fromPE += peEnergyAccum;
 						}
 					}
 				}
@@ -471,6 +500,7 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 
 					*readDynamicEnergy += accumulationCM->readDynamicEnergy;					
 					*coreEnergyAccum += accumulationCM->readDynamicEnergy;
+					debugTileAccum_fromLocal += accumulationCM->readDynamicEnergy;
 				}
 			}
 			
@@ -512,6 +542,7 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 					*coreEnergyADC += peEnergyADC;
 					*coreEnergyAccum += peEnergyAccum;
 					*coreEnergyOther += peEnergyOther;
+					debugTileAccum_fromPE += peEnergyAccum;
 				}
 			}
 			accumulationCM->CalculateLatency((int)(numInVector/param->numBitInput)*ceil((double)param->numColMuxed/(double)param->numColPerSynapse), numPE, 0);
@@ -659,9 +690,8 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 			}
 
 			*readDynamicEnergy += accumulationNM->readDynamicEnergy;
-			
-			
 			*coreEnergyAccum += accumulationNM->readDynamicEnergy;
+			debugTileAccum_fromLocal += accumulationNM->readDynamicEnergy;
 			
 			//considering buffer activation: no matter speedup or not, the total number of data transferred is fixed
 			double numBitToLoadOut, numBitToLoadIn;
@@ -756,6 +786,16 @@ void TileCalculatePerformance(const vector<vector<double> > &newMemory, const ve
 			// Anni update
 			*leakageSRAMInUse = PEleakageSRAMInUse*numPE;
 		}
+	}
+
+	// One-shot debug print to locate abnormal Tile-level accumulation energy
+	if (!CalculateclkFreq && !g_debugTileAccumPrinted) {
+		cout << "===== Tile Accumulation Energy Breakdown (first Tile call) =====" << endl;
+		cout << "  coreEnergyAccum (Tile) total : " << *coreEnergyAccum << " J" << endl;
+		cout << "  from PEs (ProcessingUnit)    : " << debugTileAccum_fromPE << " J" << endl;
+		cout << "  from Tile accum units        : " << debugTileAccum_fromLocal << " J" << endl;
+		cout << "=================================================================" << endl;
+		g_debugTileAccumPrinted = true;
 	}
 }
 

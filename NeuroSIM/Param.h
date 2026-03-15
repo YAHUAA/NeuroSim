@@ -76,6 +76,7 @@ public:
 	int activePlaneType;
 	int numPlaneShiftUnitsPerPE;
 	int planeShiftReuseMode;
+	int currentPlaneIndex;		// 当前处理的 bit-plane 索引 b（用于 PE 级 PlaneShiftAdd）
 	int analogMemcellType;
 	int digitalMemcellType;
 	int analogNumRowSubArray, analogNumColSubArray;

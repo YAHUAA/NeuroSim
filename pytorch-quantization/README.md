@@ -26,6 +26,8 @@ pip install torch>=1.9.1
 pip install torch>=1.9.1+cu111
 ```
 
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+
 Build and install pytorch-quantization
 ```bash
 # Python version >= 3.7, GCC version >= 5.4 required

@@ -22,10 +22,13 @@ def parse_args():
 
     parser.add_argument('--mode', default='TensorRT', help='Quantization mode, only TensorRT supported for now')
     parser.add_argument('--gpu', default=0, type=int, help='GPU id to use. Only single GPU support for now')
-    parser.add_argument('--batch_size', type=int, default=400, help='input batch size for inference (default: 64)')
+    parser.add_argument('--batch_size', type=int, default=64, help='input batch size for inference (default: 64)')
     parser.add_argument('--calib_batch_size', type=int, default=128, help='input batch size for calibrating quantization (default: 128)')
     parser.add_argument('--seed', type=int, default=1234, help='random seed (default: 1)')
     parser.add_argument('--logdir', default='log/default', help='folder to save to the log')
+    parser.add_argument('--record_network', type=int, default=0,
+                        help='if 1, record layer inputs/weights and overwrite NetWork_*.csv for NeuroSIM; '
+                             'if 0, keep existing NetWork_*.csv and do not generate layer_record data')
 
     # Hardware parameters
     # If you do not want to consider hardware effects, set hardware=0
@@ -133,10 +136,15 @@ def main():
     if args.num_batches == -1:
         args.num_batches = len(data_loader_test)
 
-    # Create layer_record directory and NetWork.csv
-    hook.make_records(args)
-    args.hook = True
-    args.write_network = True
+    # Optionally create layer_record directory and NetWork.csv for NeuroSIM
+    # Default behavior (record_network=0) keeps existing CSV files unchanged.
+    if args.record_network:
+        hook.make_records(args)
+        args.hook = True
+        args.write_network = True
+    else:
+        args.hook = False
+        args.write_network = False
 
     model = quantize_model(args, criterion, data_loader_quant, data_loader_test)
     
